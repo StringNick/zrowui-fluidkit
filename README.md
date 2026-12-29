@@ -178,10 +178,9 @@ target/gallery --dark --phone --shots target/shots
 
 <br>
 
-Until zrowui v0.3.0 is out, `tools/bootstrap` puts a pinned commit of it into `engine/`, from a checkout beside this folder.
+The manifests name one version of zrowui, and Blood fetches it.
 
 ```sh
-tools/bootstrap                       # or tools/bootstrap /path/to/zrowui
 blood test pkg/fluidkit pkg/gallery app/gallery app/quickstart
 python3 tools/api.py                  # after a change of a public function: API.md
 python3 tools/catalog.py              # after a change of the pages: the routes and the search

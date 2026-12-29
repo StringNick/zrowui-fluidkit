@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pins every package of zrowui in the manifests to one released version.
 
-  tools/engine_version.py v0.3.0    writes it. Then take "engine/*" out of workspace.blood and run `blood pkg lock`
+  tools/engine_version.py v0.3.0    writes it. Then run `blood pkg lock`
   tools/engine_version.py --check   fails when two manifests name different versions
 """
 import re
