@@ -1,0 +1,500 @@
+namespace fluid_gallery
+
+@derive(Copy, Eq)
+pub enum LayersPanel {
+    Closed, Actions, Search, Context, Command, Select, Combo, Details, Archive, Settings, Drawer,
+    View, Help, Status, Labels, Reviewers, Rename, Notes, Small, Large, Wide, Kinds, Checks,
+}
+
+pub struct LayersState {
+    pub panel: LayersPanel
+    /// The menu used last. It keeps its closed state, so its field keeps the focus.
+    pub last: LayersPanel
+    pub menu: zrowui_fluidkit.MenuState
+    pub branch: zrowui_fluidkit.MenuBranch
+    pub point: Option<zrowui_ui.Point>
+    pub folder: str
+    pub owner: str
+    pub delivery: str
+    pub approval: zrowui_fluidkit.ConfirmationState
+    pub title: str
+    pub draft: str
+    pub status: str
+    pub labels: Vec<str>
+    pub all_labels: Vec<str>
+    pub reviewers: Vec<str>
+    pub shown: Vec<str>
+    pub sort: str
+    pub city: zrowui_fluidkit.AutocompleteState
+    pub section: str
+    pub route: str
+    pub hot: str
+    pub drag: zrowui_fluidkit.DrawerDrag
+}
+
+pub fn LayersState.new() -> LayersState {
+    LayersState { panel: .Closed, last: .Closed, menu: zrowui_fluidkit.MenuState.new(), branch: zrowui_fluidkit.MenuBranch.new(), point: .None,
+        folder: "Inbox", owner: "Maya Chen", delivery: "Weekly", approval: .Requested, title: "Launch notes", draft: "", status: "",
+        labels: ["Release", "Audio"], all_labels: ["Release", "Audio", "Design", "Research"], reviewers: ["Maya Chen", "Ada Park"],
+        shown: ["Sidebar", "Comments"], sort: "Last edited", city: zrowui_fluidkit.AutocompleteState.new(""),
+        section: "General", route: "Inbox", hot: "", drag: zrowui_fluidkit.DrawerDrag.new() }
+}
+
+pub enum LayersMsg {
+    Show(LayersPanel), Action(LayersPanel, zrowui_fluidkit.MenuAction), Branch(zrowui_fluidkit.MenuAction), Answer(zrowui_fluidkit.ConfirmationState), Archive,
+    Title, Rename, City(zrowui_fluidkit.AutocompleteMsg), Section(zrowui_fluidkit.NavMenuMsg), Route(zrowui_fluidkit.NavMenuMsg), Drag(zrowui_fluidkit.DrawerDragMsg),
+}
+
+fn one_of(id: str, names: Vec<str>) -> bool { names.contains(id) }
+
+fn toggled(list: Vec<str>, id: str) -> Vec<str> {
+    if list.contains(id) { return list.clone().filter { v => v != id } }
+    let out = list.clone()
+    out.push(id.clone())
+    out
+}
+
+fn LayersState.show(mut s: LayersState, panel: LayersPanel) {
+    s.panel = panel
+    s.menu.update(if panel == .Command { .Open(.First) } else { .Close }, "")
+    if panel != .Closed { s.last = panel }
+    s.branch.close()
+    s.drag = zrowui_fluidkit.DrawerDrag.new()
+    s.draft = s.title.clone()
+}
+
+/// A command closes its menu at once. A choice stays for a moment, so its check mark is seen.
+fn LayersState.pick(mut s: LayersState, panel: LayersPanel, id: str) {
+    match panel {
+        .View | .Checks => {
+            // Checkboxes leave the menu open, the sort order is a choice.
+            if one_of(id, ["Sidebar", "Comments", "Word count"]) { s.shown = toggled(s.shown, id) } else { s.sort = id.clone(); s.menu.settle() }
+            return
+        }
+        .Labels => {
+            s.labels = toggled(s.labels, id)
+            return
+        }
+        .Reviewers => {
+            s.reviewers = toggled(s.reviewers, id)
+            if !s.menu.query.is_empty() { s.menu.update(.Open(.Item(id.clone())), "") }
+            return
+        }
+        .Combo => { s.owner = id.clone(); s.menu.typed = false; s.menu.settle(); return }
+        .Search => { s.owner = id.clone(); s.menu.settle(); return }
+        .Select | .Settings => { s.delivery = id.clone(); s.menu.settle(); return }
+        .Status => { s.status = id.clone(); s.menu.settle(); return }
+        .Help => {}
+        _ => {
+            if id == "rename" { s.show(.Rename); return }
+            if id == "delete" { s.show(.Archive); return }
+            if one_of(id, ["Inbox", "In review", "Published", "Archive"]) { s.folder = id.clone() }
+        }
+    }
+    s.show(.Closed)
+}
+
+pub fn update_layers(mut s: LayersState, move msg: LayersMsg, ev: zrowui_ui.UiEvent) {
+    match msg {
+        .Show(panel) => s.show(panel)
+        .Answer(answer) => { s.approval = answer }
+        .Archive => { s.folder = "Archive"; s.show(.Closed) }
+        .Title => { s.draft = ev.value.clone() }
+        .Rename => { if !s.draft.trim().is_empty() { s.title = s.draft.trim().clone(); s.show(.Closed) } }
+        .City(action) => { let _ = s.city.update(action, ev, layers_cities()) }
+        .Section(action) => if action is .Go(id) { s.section = id.clone() } else { zrowui_fluidkit.choice_hover(mut s.hot, ev) }
+        .Route(action) => if action is .Go(id) { s.route = id.clone(); s.show(.Closed) } else { zrowui_fluidkit.choice_hover(mut s.hot, ev) }
+        .Drag(action) => { if s.drag.update(action, ev, layers_drawer()) { s.show(.Closed) } }
+        .Branch(action) => {
+            s.branch.child(action, ev)
+            if action is .Pick(id) { s.folder = id.clone(); s.show(.Closed) }
+        }
+        .Action(panel, action) => {
+            if action is .Open(_) { s.last = panel }
+            if action is .Open(_) {
+                s.panel = panel
+                s.point = .None
+                if panel == .Context && !ev.from_keyboard { s.point = .Some(zrowui_ui.Point { x: ev.x, y: ev.y }) }
+            }
+            // The menus that stand in the page have no trigger: being used is what opens them.
+            if (panel == .Kinds || panel == .Checks) && (s.panel == .Closed || s.panel == .Kinds || s.panel == .Checks) && s.panel != panel {
+                s.panel = panel
+                s.menu = zrowui_fluidkit.MenuState.new()
+                s.branch.close()
+            }
+            if action == .Query || (action == .Enter && s.panel == .Closed) { s.panel = panel }
+            s.branch.parent(mut s.menu, action, ev)
+            match action {
+                .Close => { if panel != .Settings { s.panel = .Closed } }
+                .Leave => { if !s.menu.open { s.panel = .Closed } }
+                .Pick(id) => s.pick(panel, id)
+                .Remove(id) => { if panel == .Labels { s.labels = toggled(s.labels, id) } else { s.reviewers = toggled(s.reviewers, id) } }
+                .Create(name) => {
+                    s.all_labels.push(name.clone())
+                    s.labels.push(name.clone())
+                    s.menu.update(.Open(.First), "")
+                }
+                .Clear => match panel {
+                    .Labels => s.labels = []
+                    .Reviewers => s.reviewers = []
+                    _ => s.owner = ""
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Submenu dwell, menus that open on hover, and lists that close after a choice. Call it every frame while `layers_wants_tick`.
+pub fn layers_tick(mut s: LayersState, now_ms: u64) -> bool {
+    let branch = s.branch.tick(mut s.menu, now_ms)
+    let menu = s.menu.tick(now_ms)
+    if menu && !s.menu.open && s.panel != .Settings { s.panel = .Closed; s.branch.close() }
+    let city = s.city.tick(now_ms)
+    branch || menu || city
+}
+
+pub fn layers_wants_tick(s: LayersState) -> bool { s.branch.wants_tick() || s.menu.wants_tick() || s.city.wants_tick() }
+
+fn layers_same(move a: zrowui_fluidkit.MenuAction) -> zrowui_fluidkit.MenuAction { move a }
+fn layers_at(panel: LayersPanel, move a: zrowui_fluidkit.MenuAction) -> Msg { .Layers(.Action(panel, move a)) }
+fn layers_branch(move a: zrowui_fluidkit.MenuAction) -> Msg { .Layers(.Branch(move a)) }
+fn layers_context(move a: zrowui_fluidkit.MenuAction) -> Msg { .Layers(.Action(.Context, move a)) }
+fn layers_city(move a: zrowui_fluidkit.AutocompleteMsg) -> Msg { .Layers(.City(move a)) }
+fn layers_section(move a: zrowui_fluidkit.NavMenuMsg) -> Msg { .Layers(.Section(move a)) }
+fn layers_route(move a: zrowui_fluidkit.NavMenuMsg) -> Msg { .Layers(.Route(move a)) }
+fn layers_drag(move a: zrowui_fluidkit.DrawerDragMsg) -> Msg { .Layers(.Drag(move a)) }
+
+fn layers_cities() -> zrowui_fluidkit.AutocompleteProps {
+    zrowui_fluidkit.AutocompleteProps.new("layers-city", "City", ["Aarhus", "Bergen", "Copenhagen", "Gothenburg", "Helsinki", "Oslo", "Reykjavík", "Rotterdam", "Stavanger", "Stockholm", "Tallinn", "Tromsø"])
+        .with_placeholder("Where was it recorded?").with_limit(5u32).with_empty("No city with this name")
+}
+
+fn layers_drawer() -> zrowui_fluidkit.DrawerProps { zrowui_fluidkit.DrawerProps.new("layers-drawer") }
+
+fn layers_state(s: LayersState, panel: LayersPanel) -> zrowui_fluidkit.MenuState {
+    if panel == s.panel || (s.panel == .Closed && panel == s.last && !s.menu.open) { s.menu.clone() } else { zrowui_fluidkit.MenuState.new() }
+}
+
+fn layers_props(s: LayersState, panel: LayersPanel, id: str, label: str, options: Vec<str>, current: str) -> zrowui_fluidkit.MenuProps {
+    let items: Vec<zrowui_fluidkit.MenuItem> = [zrowui_fluidkit.MenuItem.new(name, name).with_checked(name == current) for name in options]
+    zrowui_fluidkit.MenuProps.new(id, label, move items, layers_state(s, panel))
+}
+
+fn layers_many(s: LayersState, panel: LayersPanel, id: str, label: str, options: Vec<str>, on: Vec<str>) -> zrowui_fluidkit.MenuProps {
+    let items: Vec<zrowui_fluidkit.MenuItem> = [zrowui_fluidkit.MenuItem.new(name, name).with_checked(on.contains(name)) for name in options]
+    zrowui_fluidkit.MenuProps.new(id, label, move items, layers_state(s, panel)).with_multiple(true)
+}
+
+fn layers_button(k: zrowui_fluidkit.Kit, label: str, id: str, panel: LayersPanel) -> zrowui_ui.View<Msg> {
+    zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new(label).with_variant(.Tertiary), .Layers(.Show(panel))).with_test_id(id)
+}
+
+const PEOPLE: [str; 6] = ["Maya Chen", "Tom Rivera", "Ada Park", "Nina Hayes", "Jonas Lind", "Sara Olsen"]
+
+fn layers_folders(l: LayersState, id: str) -> zrowui_fluidkit.MenuProps {
+    let glyphs: Vec<zrowui_fluidkit.IconName> = [.Inbox, .Eye, .Check, .Archive]
+    let props = layers_props(l, .Actions, id, "Move to", ["Inbox", "In review", "Published", "Archive"], l.folder)
+    let items: Vec<zrowui_fluidkit.MenuItem> = []
+    let i = 0u64
+    for item in props.items { items.push(item.clone().with_icon(glyphs[i])); i += 1u64 }
+    props.items = move items
+    props.state = l.branch.menu.clone()
+    props
+}
+
+fn layers_file_items() -> Vec<zrowui_fluidkit.MenuItem> {
+    [
+        zrowui_fluidkit.MenuItem.new("rename", "Rename…").with_icon(.Pencil).with_shortcut("F2"),
+        zrowui_fluidkit.MenuItem.new("duplicate", "Duplicate").with_icon(.Copy).with_shortcut("⌘+D"),
+        zrowui_fluidkit.MenuItem.new("move", "Move to").with_icon(.Folder).with_branch(),
+        zrowui_fluidkit.MenuItem.new("export", "Export").with_icon(.Download).with_disabled(true),
+        zrowui_fluidkit.MenuItem.new("delete", "Archive…").with_icon(.Trash).with_destructive(true).with_separator(),
+    ]
+}
+
+fn layers_view_items(l: LayersState) -> Vec<zrowui_fluidkit.MenuItem> {
+    let items: Vec<zrowui_fluidkit.MenuItem> = []
+    for name in ["Sidebar", "Comments", "Word count"] { items.push(zrowui_fluidkit.MenuItem.new(name, name).with_group("Show").with_toggle(l.shown.contains(name))) }
+    for name in ["Last edited", "Name", "Owner"] { items.push(zrowui_fluidkit.MenuItem.new(name, name).with_group("Sort by").with_checked(name == l.sort)) }
+    items
+}
+
+fn layers_file(k: zrowui_fluidkit.Kit, l: LayersState, move trailing: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    let copy = zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(2.0f32 * k.scale).flex_grow(1.0f32).flex_shrink(1.0f32).flex_basis(160.0f32 * k.scale).min_width(0.0f32), [
+        zrowui_fluidkit.text<Msg>(k, l.title, .Subtitle, k.theme.foreground),
+        zrowui_fluidkit.text<Msg>(k, "${l.folder} · ${if l.owner.is_empty() { "No reviewer" } else { l.owner.clone() }}", .Caption, k.theme.muted_foreground),
+    ])
+    let kids: Vec<zrowui_ui.View<Msg>> = [zrowui_fluidkit.icon<Msg>(.FileText, 20.0f32 * k.scale, k.theme.muted_foreground), move copy]
+    for v in move trailing { kids.push(move v) }
+    zrowui_fluidkit.elevated<Msg>(k, 1u32, .None, [zrowui_ui.row<Msg>(zrowui_ui.Style.new().padding(16.0f32 * k.scale).gap(12.0f32 * k.scale).align_items(.Center).flex_wrap(.Wrap), move kids)])
+}
+
+pub fn menus_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let l = s.layers.clone()
+    let actions = zrowui_fluidkit.MenuProps.new("layers-actions", "File", layers_file_items(), layers_state(l, .Actions)).with_width(240.0f32).with_branch(l.branch)
+    let view = zrowui_fluidkit.MenuProps.new("layers-view", "View", layers_view_items(l), layers_state(l, .View)).with_width(208.0f32)
+    let owner = layers_props(l, .Search, "layers-search", "Reviewer", PEOPLE.to_vec(), l.owner).with_placeholder("Find a person").with_icon(.User).with_empty("No one by that name").with_width(240.0f32)
+    let bar = zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(k.size.gap).flex_wrap(.Wrap), [
+        zrowui_fluidkit.dropdown<zrowui_fluidkit.MenuAction>(k, actions, layers_same).map_env(LayersPanel.Actions, layers_at),
+        zrowui_fluidkit.dropdown_sub<Msg>(k, layers_folders(l, "layers-move"), if l.panel == .Kinds { "layers-kinds-item-move" } else { "layers-actions-item-move" }, layers_branch),
+        zrowui_fluidkit.dropdown<zrowui_fluidkit.MenuAction>(k, view, layers_same).map_env(LayersPanel.View, layers_at),
+        zrowui_fluidkit.dropdown_search<zrowui_fluidkit.MenuAction>(k, owner, 7101u32, layers_same).map_env(LayersPanel.Search, layers_at),
+    ])
+    let ctx = zrowui_fluidkit.MenuProps.new("layers-context", "File", layers_file_items().filter { i => !i.branch }, layers_state(l, .Context)).with_width(224.0f32)
+    let target = zrowui_ui.row<Msg>(zrowui_ui.Style.new().padding_xy(k.size.px, 0.0f32).height(56.0f32 * k.scale).gap(k.size.gap).align_items(.Center).border_radius(k.shape.item)
+        .border(1.0f32, k.theme.border), [
+        zrowui_fluidkit.icon<Msg>(.FileText, k.size.icon, k.theme.muted_foreground), zrowui_fluidkit.text<Msg>(k, l.title, .Body, k.theme.foreground),
+        zrowui_ui.spacer<Msg>(1.0f32), zrowui_fluidkit.text<Msg>(k, l.folder, .Caption, k.theme.muted_foreground),
+    ])
+    let cmd_items: Vec<zrowui_fluidkit.MenuItem> = [
+        zrowui_fluidkit.MenuItem.new("rename", "Rename file").with_group("File").with_icon(.Pencil).with_description(l.title),
+        zrowui_fluidkit.MenuItem.new("delete", "Archive file").with_group("File").with_icon(.Archive),
+        zrowui_fluidkit.MenuItem.new("Inbox", "Inbox").with_group("Move to").with_icon(.Inbox),
+        zrowui_fluidkit.MenuItem.new("In review", "In review").with_group("Move to").with_icon(.Eye).with_description("3 files waiting"),
+        zrowui_fluidkit.MenuItem.new("Published", "Published").with_group("Move to").with_icon(.Check),
+        zrowui_fluidkit.MenuItem.new("Archive", "Archive").with_group("Move to").with_icon(.Archive),
+    ]
+    let cmd = zrowui_fluidkit.MenuProps.new("layers-command", "Commands", move cmd_items, layers_state(l, .Command)).with_width(540.0f32)
+        .with_placeholder("Type a command or a folder").with_empty("Nothing found").with_action("Run")
+    let launch = zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new("Search commands").with_variant(.Tertiary).with_icon(.Search).with_shortcut(["⌘", "K"]), .Layers(.Show(.Command)))
+        .with_test_id("layers-launch").on_key("Mod+K", .Layers(.Show(.Command)))
+    let help_items: Vec<zrowui_fluidkit.MenuItem> = [
+        zrowui_fluidkit.MenuItem.new("guide", "Listening guide").with_icon(.BookOpen), zrowui_fluidkit.MenuItem.new("keys", "Keyboard shortcuts").with_icon(.Zap).with_shortcut("?"),
+        zrowui_fluidkit.MenuItem.new("contact", "Contact support").with_icon(.MessageSquare),
+    ]
+    let help = zrowui_fluidkit.MenuProps.new("layers-help", "Help", move help_items, layers_state(l, .Help)).with_open_on_hover(true).with_width(240.0f32)
+    let kinds = zrowui_fluidkit.MenuProps.new("layers-kinds", "File", layers_file_items(), layers_state(l, .Kinds)).with_width(248.0f32)
+    let checks = zrowui_fluidkit.MenuProps.new("layers-checks", "View", layers_view_items(l), layers_state(l, .Checks)).with_width(248.0f32)
+    let nav = zrowui_fluidkit.NavMenuProps.new("layers-route", "Library", layers_routes(), l.route).with_hot(l.hot)
+    let small = k.with_size(.Compact)
+    stack([
+        bare_section(k, "File menu", "Hover Move to for its folders. The pointer can cut across to them.", layers_file(k, l, [move bar])),
+        section(k, "Menu rows", "Icons, shortcuts, submenus, checkboxes, choices and a destructive command.", columns(k, 240.0f32, [
+            zrowui_fluidkit.menu<zrowui_fluidkit.MenuAction>(k, if l.panel == .Kinds { kinds.with_branch(l.branch) } else { kinds }, layers_same).map_env(LayersPanel.Kinds, layers_at),
+            zrowui_fluidkit.menu<zrowui_fluidkit.MenuAction>(k, checks, layers_same).map_env(LayersPanel.Checks, layers_at),
+        ])),
+        section(k, "Context menu", "Right-click the file, or press Shift F10.", zrowui_fluidkit.context_menu<Msg>(k, ctx, l.point, move target, layers_context)),
+        section(k, "Command menu", "One field for every command.", zrowui_ui.row<Msg>(zrowui_ui.Style.new(), [
+            move launch, zrowui_fluidkit.command_menu_dialog<zrowui_fluidkit.MenuAction>(k, cmd, 7102u32, layers_same).map_env(LayersPanel.Command, layers_at),
+        ])),
+        section(k, "Open on hover", "Rest on Help to open it. Click to keep it open.", zrowui_ui.row<Msg>(zrowui_ui.Style.new(), [
+            zrowui_fluidkit.dropdown<zrowui_fluidkit.MenuAction>(k, help, layers_same).map_env(LayersPanel.Help, layers_at),
+        ])),
+        section(k, "Navigation", "Arrow keys move between pages. A dot marks something new.", columns(k, 240.0f32, [
+            zrowui_fluidkit.nav_menu<Msg>(k, nav, layers_route).merge_style(zrowui_ui.Style.new().max_width(256.0f32 * k.scale)),
+            zrowui_fluidkit.nav_menu<Msg>(small, zrowui_fluidkit.NavMenuProps.new("layers-route-small", "Library, compact", layers_routes(), l.route).with_hot(l.hot), layers_route)
+                .merge_style(zrowui_ui.Style.new().max_width(224.0f32 * k.scale)),
+        ])),
+    ])
+}
+
+fn layers_routes() -> Vec<zrowui_fluidkit.NavItem> {
+    [
+        zrowui_fluidkit.NavItem.new("Inbox", "Inbox").with_icon(.Inbox).with_count("12"),
+        zrowui_fluidkit.NavItem.new("Recordings", "Recordings").with_icon(.Folder),
+        zrowui_fluidkit.NavItem.new("People", "People").with_icon(.Users).with_dot(true),
+        zrowui_fluidkit.NavItem.new("Archive", "Archive").with_icon(.Archive).with_group("More"),
+        zrowui_fluidkit.NavItem.new("Trash", "Trash").with_icon(.Trash).with_group("More").with_disabled(true),
+    ]
+}
+
+fn layers_select(k: zrowui_fluidkit.Kit, p: zrowui_fluidkit.MenuProps, panel: LayersPanel) -> zrowui_ui.View<Msg> {
+    zrowui_fluidkit.select<zrowui_fluidkit.MenuAction>(k, p, layers_same).map_env(panel, layers_at)
+}
+fn layers_combo(k: zrowui_fluidkit.Kit, p: zrowui_fluidkit.MenuProps, id: u32, panel: LayersPanel) -> zrowui_ui.View<Msg> {
+    zrowui_fluidkit.combobox<zrowui_fluidkit.MenuAction>(k, p, id, layers_same).map_env(panel, layers_at)
+}
+
+fn layers_delivery(l: LayersState, id: str) -> zrowui_fluidkit.MenuProps {
+    layers_props(l, .Select, id, "Digest", ["Daily", "Weekly", "Monthly", "Never"], l.delivery)
+}
+
+fn layers_status(l: LayersState) -> zrowui_fluidkit.MenuProps {
+    let rows: Vec<(str, str, zrowui_fluidkit.IconName)> = [("Idea", "Not started", .Sparkles), ("Draft", "Not started", .Pencil), ("In review", "Active", .Eye), ("Blocked", "Active", .Lock), ("Published", "Done", .Check), ("Archived", "Done", .Archive)]
+    let items: Vec<zrowui_fluidkit.MenuItem> = []
+    for row in rows {
+        let (name, group, glyph) = row
+        items.push(zrowui_fluidkit.MenuItem.new(name, name).with_group(group).with_icon(glyph).with_checked(l.status == name).with_disabled(name == "Archived"))
+    }
+    zrowui_fluidkit.MenuProps.new("layers-status", "Status", move items, layers_state(l, .Status)).with_placeholder("Choose a status")
+}
+
+fn labelled(k: zrowui_fluidkit.Kit, label: str, move control: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    zrowui_fluidkit.field<Msg>(k, zrowui_fluidkit.FieldProps.new(label), move control)
+}
+
+pub fn select_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let l = s.layers.clone()
+    let owner = layers_props(l, .Combo, "layers-owner", "Reviewer", PEOPLE.to_vec(), l.owner).with_placeholder("Find a person").with_empty("No one by that name").with_width(280.0f32)
+    let team = layers_many(l, .Reviewers, "layers-team", "Team", PEOPLE.to_vec(), l.reviewers).with_placeholder("Add people").with_empty("No one by that name").with_width(280.0f32)
+    let labels = layers_many(l, .Labels, "layers-labels", "Labels", l.all_labels, l.labels).with_creatable(true).with_placeholder("Add a label").with_width(280.0f32)
+    let blank = layers_props(l, .Closed, "layers-off", "Digest", ["Weekly"], "Weekly").with_disabled(true)
+    let wrong = layers_props(l, .Closed, "layers-wrong", "Region", ["North"], "").with_placeholder("Choose a region").with_invalid(true)
+    let bare = layers_delivery(l, "layers-bare").with_borderless(true)
+    if l.panel == .Select { bare.state = zrowui_fluidkit.MenuState.new() }
+    let small = k.with_size(.Compact)
+    let tiny = layers_props(l, .Closed, "layers-tiny", "Digest", ["Weekly"], "Weekly")
+    let assign = sheet(k, 440.0f32, [
+        zrowui_fluidkit.input_group_stack<Msg>(k, [
+            labelled(k, "Status", layers_select(k, layers_status(l).with_width(400.0f32), .Status)),
+            labelled(k, "Reviewer", layers_combo(k, owner.with_width(400.0f32), 7103u32, .Combo)),
+            labelled(k, "Recorded in", zrowui_fluidkit.autocomplete<Msg>(k, layers_cities().with_width(400.0f32), l.city, layers_city)),
+        ]),
+    ])
+    let wrong_field = zrowui_fluidkit.FieldProps.new("With an error").with_error("Choose a region to publish.")
+    stack([
+        bare_section(k, "Publish a recording", "Pick a status, find a reviewer, or type any city.", move assign),
+        section(k, "Select", "Type the first letters to jump to an option.", columns(k, 200.0f32, [
+            labelled(k, "Digest", layers_select(k, layers_delivery(l, "layers-delivery"), .Select)),
+            labelled(k, "Borderless", layers_select(k, bare, .Closed)),
+            labelled(k, "Disabled", layers_select(k, blank, .Closed)),
+            zrowui_fluidkit.field<Msg>(k, wrong_field, layers_select(k, wrong, .Closed)),
+        ])),
+        section(k, "Combobox with several values", "Backspace in the empty field removes the last one.", columns(k, 280.0f32, [
+            labelled(k, "Team", layers_combo(k, team, 7104u32, .Reviewers)),
+            labelled(k, "Labels", layers_combo(k, labels, 7105u32, .Labels)),
+        ])),
+        section(k, "Autocomplete", "Suggestions save typing, but any text is allowed. Press Tab to take the grey rest.", columns(k, 280.0f32, [
+            labelled(k, "Empty", zrowui_fluidkit.autocomplete<Msg>(k, layers_sample("layers-city-a"), zrowui_fluidkit.AutocompleteState.new(""), layers_city)),
+            labelled(k, "Filled", zrowui_fluidkit.autocomplete<Msg>(k, layers_sample("layers-city-b"), zrowui_fluidkit.AutocompleteState.new(if l.city.value.is_empty() { "Bergen" } else { l.city.value.clone() }), layers_city)),
+        ])),
+        section(k, "Compact", "", columns(k, 200.0f32, [
+            labelled(small, "Digest", layers_select(small, tiny, .Closed)),
+            labelled(small, "City", zrowui_fluidkit.autocomplete<Msg>(small, layers_sample("layers-city-c").with_width(224.0f32), zrowui_fluidkit.AutocompleteState.new("Oslo"), layers_city)),
+        ])),
+    ])
+}
+
+fn layers_sample(id: str) -> zrowui_fluidkit.AutocompleteProps {
+    let p = layers_cities().with_icon(.Search)
+    p.id = id.clone()
+    p
+}
+
+fn layers_notes(k: zrowui_fluidkit.Kit) -> zrowui_ui.View<Msg> {
+    let notes = [
+        ("Longer recordings", "Files up to six hours now upload in the background. You can close the window while they finish."),
+        ("Quieter waveforms", "The waveform follows the theme and no longer flickers while you zoom."),
+        ("Shared folders", "Invite people to a folder and choose who can edit, comment or only listen."),
+        ("Faster search", "Results appear while you type and include the words spoken in a recording."),
+        ("Captions", "Export captions as SRT or VTT with the names of the speakers."),
+        ("Fixes", "Undo restores deleted markers. The timer no longer drifts on long takes. Drag and drop keeps the order of files."),
+    ]
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    for note in notes {
+        let (title, body) = note
+        rows.push(zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(2.0f32 * k.scale).flex_shrink(0.0f32), [
+            zrowui_fluidkit.text<Msg>(k, title, .Subtitle, k.theme.foreground), zrowui_fluidkit.text<Msg>(k, body, .Body, k.theme.muted_foreground),
+        ]))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(16.0f32 * k.scale), move rows)
+}
+
+fn layers_settings(k: zrowui_fluidkit.Kit, l: LayersState, dismiss: Msg) -> zrowui_ui.View<Msg> {
+    let raised = zrowui_fluidkit.dialog_kit(k)
+    let pages: Vec<zrowui_fluidkit.NavItem> = [
+        zrowui_fluidkit.NavItem.new("General", "General").with_icon(.Settings), zrowui_fluidkit.NavItem.new("People", "People").with_icon(.Users),
+        zrowui_fluidkit.NavItem.new("Digest", "Digest").with_icon(.Inbox),
+    ]
+    let side = zrowui_fluidkit.nav_menu<Msg>(raised, zrowui_fluidkit.NavMenuProps.new("layers-section", "Settings", move pages, l.section).with_hot(l.hot), layers_section)
+    let rows: Vec<zrowui_ui.View<Msg>> = match l.section.clone() {
+        "People" => [
+            zrowui_fluidkit.settings_row<Msg>(raised, "Reviewer", "Gets every new recording", false, zrowui_fluidkit.text<Msg>(raised, l.owner, .Body, k.theme.muted_foreground)),
+            zrowui_fluidkit.settings_row<Msg>(raised, "Team", std.text.join(l.reviewers, ", "), true, zrowui_ui.spacer<Msg>(0.0f32)),
+        ],
+        "Digest" => {
+            // The window stays while its own list opens and closes.
+            let digest = layers_delivery(l, "layers-settings-delivery").with_width(144.0f32)
+            digest.state = layers_state(l, .Settings)
+            [zrowui_fluidkit.settings_row<Msg>(raised, "Digest", "How often to send a summary", true, layers_select(raised, digest, .Settings))]
+        }
+        _ => [
+            zrowui_fluidkit.settings_row<Msg>(raised, "Folder", "Where new recordings go", false, zrowui_fluidkit.text<Msg>(raised, l.folder, .Body, k.theme.muted_foreground)),
+            zrowui_fluidkit.settings_row<Msg>(raised, "Archive the file", "You can bring it back at any time", true, layers_button(raised, "Archive…", "layers-settings-archive", .Archive)),
+        ],
+    }
+    let content = zrowui_ui.col<Msg>(zrowui_ui.Style.new().min_width(0.0f32), [
+        zrowui_fluidkit.text<Msg>(raised, l.section, .Title, k.theme.foreground), zrowui_ui.col<Msg>(zrowui_ui.Style.new().min_width(0.0f32), move rows),
+    ])
+    zrowui_fluidkit.dialog_sidebar<Msg>(k, zrowui_fluidkit.DialogProps.new("layers-sidebar", "Settings"), move side, move content, dismiss)
+}
+
+fn layers_dialog(k: zrowui_fluidkit.Kit, l: LayersState) -> Option<zrowui_ui.View<Msg>> {
+    let dismiss = Msg.Layers(.Show(.Closed))
+    let raised = zrowui_fluidkit.dialog_kit(k)
+    let cancel = layers_button(raised, "Cancel", "layers-cancel", .Closed)
+    let done = zrowui_fluidkit.button<Msg>(raised, zrowui_fluidkit.ButtonProps.new("Done"), .Layers(.Show(.Closed))).with_test_id("layers-done")
+    match l.panel {
+        .Archive => .Some(zrowui_fluidkit.dialog_with_footer<Msg>(k, zrowui_fluidkit.DialogProps.new("layers-confirm", "Archive ${l.title}?").with_closable(false),
+            zrowui_fluidkit.text<Msg>(raised, "The file leaves ${l.folder}. Reviewers can still open it from the archive.", .Body, k.theme.muted_foreground), [
+                cancel.autofocus(), zrowui_fluidkit.button<Msg>(raised, zrowui_fluidkit.ButtonProps.new("Archive").with_variant(.Destructive), .Layers(.Archive)).with_test_id("layers-accept"),
+            ], dismiss)),
+        .Rename => {
+            let empty = l.draft.trim().is_empty()
+            let p = zrowui_fluidkit.InputProps.new("layers-title", l.draft, "Name").with_auto_focus(true).with_invalid(empty)
+            let label = zrowui_fluidkit.FieldProps.new("Name").with_error(if empty { "Enter a name." } else { "" })
+            let line = zrowui_fluidkit.input_box<Msg>(raised, p, zrowui_fluidkit.input_editor<Msg>(raised, p, .Layers(.Title)).on_submit(.Layers(.Rename)))
+            .Some(zrowui_fluidkit.dialog_with_footer<Msg>(k, zrowui_fluidkit.DialogProps.new("layers-rename-dialog", "Rename file").with_description("Links to the file keep working."),
+                zrowui_fluidkit.field<Msg>(raised, label, move line), [move cancel,
+                zrowui_fluidkit.button<Msg>(raised, zrowui_fluidkit.ButtonProps.new("Rename").with_disabled(empty), .Layers(.Rename)).with_test_id("layers-rename-accept")], dismiss))
+        }
+        .Notes => .Some(zrowui_fluidkit.dialog_with_footer<Msg>(k, zrowui_fluidkit.DialogProps.new("layers-notes-dialog", "What’s new").with_description("Version 4.2").with_size(.Large),
+            layers_notes(raised), [move done], dismiss)),
+        .Small => .Some(zrowui_fluidkit.dialog_with_footer<Msg>(k, zrowui_fluidkit.DialogProps.new("layers-size", "Upload finished").with_description("Three recordings are ready to review."),
+            zrowui_fluidkit.text<Msg>(raised, "Harbour at dawn, Ferry horn and Gulls.", .Body, k.theme.foreground), [move done], dismiss)),
+        .Large => .Some(zrowui_fluidkit.dialog_with_footer<Msg>(k, zrowui_fluidkit.DialogProps.new("layers-size", "Share the folder").with_description("Everyone you add can listen and comment.").with_size(.Large).with_position(.Top),
+            zrowui_fluidkit.text<Msg>(raised, "Shared with ${std.text.join(l.reviewers, " and ")}.", .Body, k.theme.foreground), [move done], dismiss)),
+        .Wide => .Some(zrowui_fluidkit.dialog_with_footer<Msg>(k, zrowui_fluidkit.DialogProps.new("layers-size", "Recording details").with_size(.ExtraLarge),
+            layers_notes(raised), [move done], dismiss)),
+        .Settings => .Some(layers_settings(k, l, dismiss)),
+        .Drawer => {
+            let p = layers_drawer()
+            let under = zrowui_fluidkit.popup_kit(k)
+            .Some(zrowui_fluidkit.mobile_drawer_drag<Msg>(k, p, l.drag, zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(12.0f32 * k.scale), [
+                zrowui_fluidkit.text<Msg>(under, "Library", .Title, k.theme.foreground).merge_style(zrowui_ui.Style.new().padding_xy(k.size.px, 0.0f32)),
+                zrowui_fluidkit.nav_menu<Msg>(under, zrowui_fluidkit.NavMenuProps.new("layers-drawer-route", "Library", layers_routes(), l.route).with_hot(l.hot), layers_route),
+            ]), dismiss, layers_drag))
+        }
+        _ => .None,
+    }
+}
+
+pub fn dialogs_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let l = s.layers.clone()
+    let dismiss = Msg.Layers(.Show(.Closed))
+    let controls: Vec<zrowui_ui.View<Msg>> = [
+        layers_button(k, "Details", "layers-details", .Details), layers_button(k, "Rename…", "layers-rename", .Rename), layers_button(k, "Archive…", "layers-archive", .Archive),
+    ]
+    if l.panel == .Details {
+        let under = zrowui_fluidkit.popup_kit(k)
+        let info = zrowui_ui.col<Msg>(zrowui_ui.Style.new().padding(16.0f32 * k.scale).gap(4.0f32 * k.scale), [
+            zrowui_fluidkit.text<Msg>(under, l.title, .Subtitle, k.theme.foreground),
+            zrowui_fluidkit.text<Msg>(under, "Reviewed by ${l.owner}. Filed in ${l.folder} on 18 February.", .Body, k.theme.muted_foreground),
+        ])
+        controls.push(zrowui_fluidkit.popover<Msg>(k, zrowui_fluidkit.PopupProps.new("layers-details", true), move info, dismiss.clone()))
+    }
+    let row = zrowui_ui.Style.new().gap(k.size.gap).flex_wrap(.Wrap)
+    let page = stack([
+        bare_section(k, "File", "Ask before a change that people will notice.", layers_file(k, l, [zrowui_ui.row<Msg>(row, move controls)])),
+        section(k, "Sizes", "Small for a question, large for a form, extra large for a workspace.", zrowui_ui.row<Msg>(row, [
+            layers_button(k, "Small", "layers-small", .Small), layers_button(k, "Large", "layers-large", .Large), layers_button(k, "Extra large", "layers-wide", .Wide),
+        ])),
+        section(k, "Long content", "The title and the buttons stay while the text scrolls.", zrowui_ui.row<Msg>(row, [layers_button(k, "What’s new", "layers-notes", .Notes)])),
+        section(k, "Settings window", "Sections at the left. Its lists open above the window.", zrowui_ui.row<Msg>(row, [layers_button(k, "Settings", "layers-settings", .Settings)])),
+        section(k, "Drawer", "Drag it back to the edge to close it.", zrowui_ui.row<Msg>(row, [layers_button(k, "Navigation", "layers-nav", .Drawer)])),
+        section(k, "Access request", "Maya requested permission to edit ${l.title}.", zrowui_fluidkit.confirmation<Msg>(k, "layers-permission", l.approval, .Layers(.Answer(.Approved)), .Layers(.Answer(.Denied)))),
+    ])
+    if layers_dialog(k, l) is .Some(v) { return page.child(move v) }
+    page
+}
+
+test "parent choice closes the open submenu" {
+    let s = LayersState.new()
+    let ev = zrowui_ui.UiEvent.empty()
+    update_layers(mut s, .Show(.Actions), ev)
+    update_layers(mut s, .Branch(.Open(.First)), ev)
+    assert s.branch.menu.open
+    update_layers(mut s, .Action(.Actions, .Pick("Archive")), ev)
+    assert s.folder == "Archive" && s.panel == .Closed && !s.branch.menu.open
+}

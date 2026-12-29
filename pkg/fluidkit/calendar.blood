@@ -1,0 +1,307 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Ord, Show)
+pub struct Date {
+    pub year: u32
+    pub month: u32
+    pub day: u32
+}
+
+pub fn Date.new(year: u32, month: u32, day: u32) -> Date {
+    let y = std.num.clamp(year, 1u32, 9999u32)
+    let m = std.num.clamp(month, 1u32, 12u32)
+    Date { year: y, month: m, day: std.num.clamp(day, 1u32, days_in_month(y, m)) }
+}
+
+pub fn days_in_month(y: u32, m: u32) -> u32 {
+    match m {
+        2u32 => if y % 4u32 == 0u32 && (y % 100u32 != 0u32 || y % 400u32 == 0u32) { 29u32 } else { 28u32 },
+        4u32 | 6u32 | 9u32 | 11u32 => 30u32,
+        _ => 31u32,
+    }
+}
+
+pub fn Date.month_label(d: Date) -> str {
+    "${MONTHS[d.month.to_u64() - 1u64]} ${d.year}"
+}
+
+pub fn Date.label(d: Date) -> str {
+    "${d.day} ${d.month_label()}"
+}
+
+fn pad2(v: u32) -> str {
+    if v < 10u32 { "0$v" } else { "$v" }
+}
+
+fn pad4(v: u32) -> str {
+    if v < 10u32 { "000$v" } else if v < 100u32 { "00$v" } else if v < 1000u32 { "0$v" } else { "$v" }
+}
+
+pub fn Date.iso(d: Date) -> str {
+    "${pad4(d.year)}-${pad2(d.month)}-${pad2(d.day)}"
+}
+
+pub fn Date.shift_month(d: Date, delta: i32) -> Date {
+    let serial = (d.year.to_i64() - 1i64) * 12i64 + d.month.to_i64() - 1i64
+    let next = std.num.clamp(serial + delta.to_i64(), 0i64, 119987i64).to_u32()
+    Date.new(next / 12u32 + 1u32, next % 12u32 + 1u32, d.day)
+}
+
+pub fn Date.shift_days(d: Date, delta: i32) -> Date {
+    let y = d.year
+    let m = d.month
+    let day = d.day.to_i32() + delta
+    while day > days_in_month(y, m).to_i32() {
+        day -= days_in_month(y, m).to_i32()
+        if m == 12u32 {
+            if y == 9999u32 { return Date.new(9999u32, 12u32, 31u32) }
+            y += 1u32
+            m = 1u32
+        } else {
+            m += 1u32
+        }
+    }
+    while day < 1i32 {
+        if m == 1u32 {
+            if y == 1u32 { return Date.new(1u32, 1u32, 1u32) }
+            y -= 1u32
+            m = 12u32
+        } else {
+            m -= 1u32
+        }
+        day += days_in_month(y, m).to_i32()
+    }
+    Date.new(y, m, day.to_u32())
+}
+
+/// 0 = Monday .. 6 = Sunday for the first day of the date's month.
+pub fn Date.first_weekday(d: Date) -> u32 {
+    let y = d.year - 1u32
+    let n = y * 365u32 + y / 4u32 - y / 100u32 + y / 400u32
+    for m in 1u32..d.month { n += days_in_month(d.year, m) }
+    n % 7u32
+}
+
+/// 0 = Monday .. 6 = Sunday.
+pub fn Date.weekday(d: Date) -> u32 {
+    (d.first_weekday() + d.day - 1u32) % 7u32
+}
+
+pub fn Date.start_of_week(d: Date) -> Date {
+    d.shift_days(-d.weekday().to_i32())
+}
+
+pub fn Date.end_of_week(d: Date) -> Date {
+    d.shift_days(6i32 - d.weekday().to_i32())
+}
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+const WEEKDAYS: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+fn short_name(name: str) -> str { name[0u64..3u64] }
+
+/// Days since 1 January of year 1, a Monday.
+pub fn Date.serial(d: Date) -> u32 {
+    let y = d.year - 1u32
+    let n = y * 365u32 + y / 4u32 - y / 100u32 + y / 400u32 + d.day - 1u32
+    for m in 1u32..d.month { n += days_in_month(d.year, m) }
+    n
+}
+
+pub fn Date.month_start(d: Date) -> Date { Date { year: d.year, month: d.month, day: 1u32 } }
+
+fn Date.same_month(d: Date, other: Date) -> bool { d.year == other.year && d.month == other.month }
+
+/// The week of ISO 8601: weeks start on Monday and belong to the year of their Thursday.
+pub fn Date.iso_week(d: Date) -> u32 {
+    let thursday = d.start_of_week().shift_days(3i32)
+    let first = Date { year: thursday.year, month: 1u32, day: 1u32 }
+    (thursday.serial() - first.serial()) / 7u32 + 1u32
+}
+
+/// `Wed Oct 21`, with the year when it is not `year`.
+pub fn Date.short_label(d: Date, year: u32) -> str {
+    let tail = if d.year == year { "" } else { ", ${d.year}" }
+    "${short_name(WEEKDAYS[d.weekday().to_u64()])} ${short_name(MONTHS[d.month.to_u64() - 1u64])} ${d.day}$tail"
+}
+
+/// Both ends count.
+@derive(Copy, Eq, Show)
+pub struct DateSpan {
+    pub from: Date
+    pub to: Date
+}
+
+pub fn DateSpan.new(a: Date, b: Date) -> DateSpan {
+    if b < a { DateSpan { from: b, to: a } } else { DateSpan { from: a, to: b } }
+}
+
+pub fn DateSpan.has(s: DateSpan, d: Date) -> bool { d >= s.from && d <= s.to }
+
+pub fn DateSpan.days(s: DateSpan) -> u32 { s.to.serial() - s.from.serial() + 1u32 }
+
+/// `Oct 21 → Oct 24`, with years when the span leaves `year`.
+pub fn DateSpan.label(s: DateSpan, year: u32) -> str {
+    let years = s.from.year != year || s.to.year != year
+    let part = [{ let tail = if years { ", ${d.year}" } else { "" }; "${short_name(MONTHS[d.month.to_u64() - 1u64])} ${d.day}$tail" } for d in [s.from, s.to]]
+    if s.from == s.to { part[0].clone() } else { "${part[0]} → ${part[1]}" }
+}
+
+fn small_number(word: str) -> Option<u32> {
+    if word.is_empty() || word.len() > 4u64 { return .None }
+    let n = 0u32
+    for i in 0u64..word.len() {
+        let b = word.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        n = n * 10u32 + (b - 48u8).to_u32()
+    }
+    .Some(n)
+}
+
+fn exact_date(y: u32, m: u32, d: u32) -> Option<Date> {
+    if y == 0u32 || y > 9999u32 || m == 0u32 || m > 12u32 || d == 0u32 || d > days_in_month(y, m) { return .None }
+    .Some(Date { year: y, month: m, day: d })
+}
+
+/// Reads `2026-11-04`, `11/4`, `11/4/26`, `Nov 4`, `4 November 2026`, `today`, `tomorrow` and `yesterday`. Without a year it is the year of `today`.
+pub fn parse_date(raw: str, today: Date) -> Option<Date> {
+    let words: Vec<str> = []
+    let word: Vec<u8> = []
+    let text = menu_lower(raw.trim())
+    for i in 0u64..text.len() + 1u64 {
+        let b = if i < text.len() { text.byte(i) } else { 32u8 }
+        if b != 32u8 && b != 44u8 && b != 45u8 && b != 47u8 && b != 46u8 { word.push(b); continue }
+        if !word.is_empty() { words.push(std.text.from_utf8_lossy(word.view_of())); word = [] }
+    }
+    if words.is_empty() || words.len() > 4u64 { return .None }
+    if words.len() == 1u64 {
+        return match words[0] {
+            "today" => .Some(today),
+            "tomorrow" => .Some(today.shift_days(1i32)),
+            "yesterday" => .Some(today.shift_days(-1i32)),
+            _ => .None,
+        }
+    }
+    let numbers: Vec<u32> = []
+    let month = 0u32
+    for w in words {
+        if small_number(w) is .Some(n) { numbers.push(n); continue }
+        if w.len() < 3u64 { return .None }
+        let known = false
+        for m in 0u64..12u64 { if menu_lower(MONTHS[m]).starts_with(w) { month = m.to_u32() + 1u32; known = true } }
+        for d in WEEKDAYS { if menu_lower(d).starts_with(w) { known = true } }
+        if !known { return .None }
+    }
+    if month > 0u32 {
+        if numbers.is_empty() || numbers.len() > 2u64 { return .None }
+        return exact_date(if numbers.len() == 2u64 { numbers[1] } else { today.year }, month, numbers[0])
+    }
+    if numbers.len() != words.len() || numbers.len() < 2u64 || numbers.len() > 3u64 { return .None }
+    if words[0].len() == 4u64 { return if numbers.len() == 3u64 { exact_date(numbers[0], numbers[1], numbers[2]) } else { .None } }
+    let year = if numbers.len() == 2u64 { today.year } else if numbers[2] < 100u32 { 2000u32 + numbers[2] } else { numbers[2] }
+    exact_date(year, numbers[0], numbers[1])
+}
+
+test "month boundaries and blocked dates" {
+    assert Date.new(2024u32, 2u32, 1u32).first_weekday() == 3u32
+    let d = Date.new(2024u32, 1u32, 31u32)
+    assert d.shift_month(1i32).day == 29u32
+    assert d.shift_month(-1i32).year == 2023u32
+    let p = DatePicker.new("arrival", d)
+    p.minimum = .Some(d)
+    p.update(.Pick(d.shift_month(-1i32)))
+    assert p.selected == d
+}
+
+test "day shifting crosses months, leap years, and clamps at bounds" {
+    let dec = Date.new(2026u32, 12u32, 29u32)
+    assert dec.shift_days(3i32) == Date.new(2027u32, 1u32, 1u32)
+    assert dec.shift_days(-29i32) == Date.new(2026u32, 11u32, 30u32)
+    assert Date.new(2024u32, 2u32, 28u32).shift_days(1i32) == Date.new(2024u32, 2u32, 29u32)
+    assert Date.new(2024u32, 3u32, 1u32).shift_days(-1i32) == Date.new(2024u32, 2u32, 29u32)
+    assert Date.new(2026u32, 3u32, 1u32).shift_days(-1i32) == Date.new(2026u32, 2u32, 28u32)
+    assert Date.new(9999u32, 12u32, 31u32).shift_days(5i32) == Date.new(9999u32, 12u32, 31u32)
+    assert Date.new(1u32, 1u32, 1u32).shift_days(-5i32) == Date.new(1u32, 1u32, 1u32)
+    assert Date.new(2026u32, 12u32, 29u32).weekday() == 1u32
+    assert Date.new(2026u32, 12u32, 29u32).start_of_week() == Date.new(2026u32, 12u32, 28u32)
+    assert Date.new(2026u32, 12u32, 29u32).end_of_week() == Date.new(2027u32, 1u32, 3u32)
+    assert Date.new(2026u32, 1u32, 5u32).iso() == "2026-01-05"
+}
+
+test "keyboard navigation moves focus, clamps bounds, selects, and jumps today" {
+    let start = Date.new(2026u32, 12u32, 29u32)
+    let min_d = Date.new(2026u32, 12u32, 15u32)
+    let max_d = Date.new(2027u32, 1u32, 10u32)
+    let p = DatePicker.new("release", start)
+        .with_today(start)
+        .with_bounds(.Some(min_d), .Some(max_d))
+
+    assert !p.can_previous()
+    assert p.can_next()
+
+    p.update(.MoveDays(7i32))
+    assert p.focused == Date.new(2027u32, 1u32, 5u32)
+    assert p.month == Date.new(2027u32, 1u32, 5u32)
+    assert p.selected == start
+
+    p.update(.MoveDays(30i32))
+    assert p.focused == max_d
+
+    p.update(.SelectFocused)
+    assert p.selected == max_d
+    assert !p.open
+
+    p.update(.ShiftMonthKeepDay(-2i32))
+    assert p.focused == min_d
+
+    p.update(.StartOfWeek)
+    assert p.focused == min_d
+
+    p.update(.EndOfWeek)
+    assert p.focused == Date.new(2026u32, 12u32, 20u32)
+
+    p.update(.JumpToday)
+    assert p.selected == start
+    assert p.focused == start
+    assert p.month == start
+
+    p.update(.Toggle)
+    assert p.open
+    p.update(.MoveDays(1i32))
+    assert p.focused == Date.new(2026u32, 12u32, 30u32)
+    p.update(.Dismiss)
+    assert !p.open
+    assert p.focused == start
+}
+
+test "ISO weeks belong to the year of their Thursday" {
+    assert Date.new(2026u32, 1u32, 1u32).iso_week() == 1u32
+    assert Date.new(2025u32, 12u32, 29u32).iso_week() == 1u32
+    assert Date.new(2027u32, 1u32, 3u32).iso_week() == 53u32
+    assert Date.new(2024u32, 12u32, 30u32).iso_week() == 1u32
+    assert Date.new(2021u32, 1u32, 3u32).iso_week() == 53u32
+    assert Date.new(2020u32, 12u32, 31u32).iso_week() == 53u32
+}
+
+test "leap years follow the hundreds and the four hundreds" {
+    assert days_in_month(2024u32, 2u32) == 29u32 && days_in_month(2100u32, 2u32) == 28u32 && days_in_month(2000u32, 2u32) == 29u32
+    assert Date.new(2024u32, 2u32, 29u32).shift_month(12i32) == Date.new(2025u32, 2u32, 28u32)
+    assert Date.new(2024u32, 3u32, 1u32).serial() - Date.new(2024u32, 2u32, 28u32).serial() == 2u32
+    assert DateSpan.new(Date.new(2025u32, 1u32, 1u32), Date.new(2024u32, 1u32, 1u32)).days() == 367u32
+    for y in [1999u32, 2000u32, 2024u32, 2100u32] {
+        let d = Date.new(y, 12u32, 31u32)
+        assert d.serial() + 1u32 == Date.new(y + 1u32, 1u32, 1u32).serial()
+        assert d.serial() % 7u32 == d.weekday()
+    }
+}
+
+test "typed dates are read in the usual forms and nonsense is refused" {
+    let today = Date.new(2026u32, 12u32, 29u32)
+    let want: Option<Date> = .Some(Date.new(2026u32, 11u32, 4u32))
+    for raw in ["2026-11-04", "11/4", "11/4/26", "Nov 4", "4 November 2026", "Wed Nov 4", " nov 4, 2026 "] { assert parse_date(raw, today) == want }
+    assert parse_date("tomorrow", today) == .Some(Date.new(2026u32, 12u32, 30u32))
+    assert parse_date("Feb 29 2028", today) == .Some(Date.new(2028u32, 2u32, 29u32))
+    for raw in ["", "Feb 29", "13/1", "4", "2026-11", "soon", "1/2/3/4", "Nov"] { assert parse_date(raw, today).is_none() }
+    assert Date.new(2026u32, 10u32, 21u32).short_label(2026u32) == "Wed Oct 21"
+    assert DateSpan.new(Date.new(2026u32, 12u32, 30u32), Date.new(2027u32, 1u32, 2u32)).label(2026u32) == "Dec 30, 2026 → Jan 2, 2027"
+}

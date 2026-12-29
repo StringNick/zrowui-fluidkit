@@ -1,0 +1,289 @@
+namespace zrowui_fluidkit
+
+pub struct AskOption {
+    pub label: str
+    pub description: str
+}
+
+pub fn AskOption.new(label: str) -> AskOption { AskOption { label: label.clone(), description: "" } }
+pub fn AskOption.with_description(move o: AskOption, description: str) -> AskOption { o.description = description.clone(); o }
+
+/// `other` adds a row to answer in words. Without options the question is that row alone.
+pub struct AskQuestion {
+    pub id: str
+    pub title: str
+    pub options: Vec<AskOption>
+    pub multiple: bool
+    pub other: bool
+}
+
+pub fn AskQuestion.new(id: str, title: str, move options: Vec<AskOption>) -> AskQuestion {
+    let free = options.is_empty()
+    AskQuestion { id: id.clone(), title: title.clone(), options: move options, multiple: false, other: free }
+}
+pub fn AskQuestion.with_multiple(move q: AskQuestion, on: bool) -> AskQuestion { q.multiple = on; q }
+pub fn AskQuestion.with_other(move q: AskQuestion, on: bool) -> AskQuestion { q.other = on || q.options.is_empty(); q }
+
+pub struct AskAnswer {
+    pub picked: Vec<u64>
+    pub other: str
+    pub skipped: bool
+}
+
+pub fn AskAnswer.new() -> AskAnswer { AskAnswer { picked: [], other: "", skipped: false } }
+pub fn AskAnswer.given(a: AskAnswer) -> bool { !a.picked.is_empty() || !a.other.trim().is_empty() }
+
+/// Where the reader is in a set of questions. Keep it beside them and give both to `update` and `ask_questions`.
+pub struct AskFlow {
+    pub step: u64
+    pub answers: Vec<AskAnswer>
+    pub done: bool
+    pub hover: FluidHover
+    by_key: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum AskMsg {
+    Hover(FluidHoverMsg),
+    Pick(u64),
+    /// The text of the "other" row is in `ev.value`.
+    Other,
+    Back, Skip, Continue, Go(u64), Restart,
+}
+
+pub fn AskFlow.new(count: u64) -> AskFlow {
+    AskFlow { step: 0u64, answers: [AskAnswer.new() for _ in 0u64..count], done: false, hover: FluidHover.new(), by_key: false }
+}
+
+/// The answer in words, for a summary or for the assistant.
+pub fn AskFlow.answer_text(f: AskFlow, questions: Vec<AskQuestion>, i: u64) -> str {
+    if i >= f.answers.len() || i >= questions.len() { return "" }
+    let parts = [questions[i].options[n].label.clone() for n in f.answers[i].picked if n < questions[i].options.len()]
+    let own = f.answers[i].other.trim()
+    if !own.is_empty() { parts.push(own) }
+    if parts.is_empty() { "Skipped" } else { std.text.join(parts, ", ") }
+}
+
+fn AskFlow.go(mut f: AskFlow, step: u64) { f.step = step; f.hover = FluidHover.new() }
+
+fn AskFlow.advance(mut f: AskFlow) {
+    if f.step + 1u64 >= f.answers.len() { f.done = true } else { f.go(f.step + 1u64) }
+}
+
+/// A single choice answers and moves on. Several choices, and an answer in words, wait for `Continue`.
+pub fn AskFlow.pick(mut f: AskFlow, q: AskQuestion, i: u64) {
+    if f.done || i >= q.options.len() || f.step >= f.answers.len() { return }
+    let s = f.step
+    f.answers[s].skipped = false
+    if !q.multiple {
+        f.answers[s].picked = [i]
+        f.answers[s].other = ""
+        f.advance()
+        return
+    }
+    if f.answers[s].picked.contains(i) { f.answers[s].picked = f.answers[s].picked.filter { n => n != i } }
+    else { f.answers[s].picked.push(i); f.answers[s].picked.sort() }
+}
+
+pub fn AskFlow.update(mut f: AskFlow, questions: Vec<AskQuestion>, msg: AskMsg, ev: zrowui_ui.UiEvent) {
+    if msg is .Restart {
+        let n = f.answers.len()
+        f = AskFlow.new(n)
+        return
+    }
+    if f.done || f.step >= questions.len() || f.step >= f.answers.len() { return }
+    let s = f.step
+    let tracked = if msg is .Hover(m) { m is .Press(_) } else { true }
+    if tracked { f.by_key = ev.from_keyboard || ev.kind == .KeyDown || ev.kind == .Submit }
+    match msg {
+        .Hover(m) => {
+            let picked = f.hover.update(m, ev)
+            if picked is .Some(i) { f.pick(questions[s], i.to_u64()) }
+        }
+        .Pick(i) => f.pick(questions[s], i)
+        .Other => {
+            f.answers[s].other = ev.value.clone()
+            f.answers[s].skipped = false
+            if !questions[s].multiple && !ev.value.trim().is_empty() { f.answers[s].picked = [] }
+        }
+        .Back => if s > 0u64 { f.go(s - 1u64) }
+        .Skip => { f.answers[s] = AskAnswer.new(); f.answers[s].skipped = true; f.advance() }
+        .Continue => if f.answers[s].given() { f.advance() }
+        // Forward only over questions that have an answer or were skipped.
+        .Go(to) => {
+            let reach = to < f.answers.len()
+            for i in s..std.num.min(to, f.answers.len()) { if !f.answers[i].given() && !f.answers[i].skipped { reach = false } }
+            if to < s || reach { f.go(to) }
+        }
+        .Restart => {}
+    }
+}
+
+/// Quiet text on the card under `fills` layers: the choice, then the number tile or the pointer.
+fn ask_quiet(k: Kit, fills: u32) -> zrowui_core_tree.Color {
+    let ground = k.above(2u32).surface()
+    for _ in 0u32..fills { ground = over(ground, k.theme.active) }
+    quiet_on(k.theme, ground)
+}
+
+fn ask_chip<Msg>(k: Kit, n: u64, multiple: bool, on: bool) -> zrowui_ui.View<Msg> {
+    let edge = half(20.0f32 * k.scale)
+    let radius = half(std.f32.min(k.shape.item, 6.0f32) * k.scale)
+    let style = zrowui_ui.Style.new().size(edge, edge).border_radius(radius).align_items(.Center).justify_content(.Center).flex_shrink(0.0f32)
+    let face = text_style(k, .Micro, k.theme.muted_foreground).tabular_nums()
+    if !multiple {
+        return zrowui_ui.col<Msg>(style.background_color(k.theme.active), [
+            if on { icon<Msg>(.Check, half(12.0f32 * k.scale), k.theme.foreground) } else { zrowui_ui.text<Msg>("$n", face.color(ask_quiet(k, 2u32))) },
+        ])
+    }
+    let look = if on { style.background_color(k.theme.accent).border(1.0f32, k.theme.accent) } else { style.border(1.0f32, k.theme.input) }
+    zrowui_ui.col<Msg>(look, [
+        if on { icon<Msg>(.Check, half(12.0f32 * k.scale), k.theme.accent_text) } else { zrowui_ui.text<Msg>("$n", face) },
+    ]).with_transition(tween(.Fast))
+}
+
+fn ask_option<Msg>(k: Kit, id: str, q: AskQuestion, a: AskAnswer, i: u64, lit: bool) -> zrowui_ui.View<Msg> {
+    let on = a.picked.contains(i)
+    let above = on && i > 0u64 && a.picked.contains(i - 1u64)
+    let below = on && a.picked.contains(i + 1u64)
+    let stacked = !q.options[i].description.is_empty()
+    let compact = k.size.variant == .Compact
+    let height = match (stacked, compact) { (true, true) => 48.0f32, (true, false) => 56.0f32, (false, true) => 32.0f32, (false, false) => 40.0f32 }
+    let r = k.shape.bg
+    let cells: Vec<zrowui_ui.View<Msg>> = []
+    if on {
+        // Chosen neighbours join into one block across the 2 pt gap.
+        cells.push(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).left(0.0f32).right(0.0f32).top(0.0f32).bottom(if below { -2.0f32 } else { 0.0f32 })
+            .background_color(k.theme.active).pointer_events(.None).border_radius_each(if above { 0.0f32 } else { r }, if above { 0.0f32 } else { r },
+                if below { 0.0f32 } else { r }, if below { 0.0f32 } else { r }), []).with_key("band").with_transition(spring(.Moderate))
+            .with_enter(zrowui_engine.EnterMotion.fade()).with_exit(exit_for(.Fast)))
+    }
+    let words: Vec<zrowui_ui.View<Msg>> = [
+        zrowui_ui.text<Msg>(q.options[i].label, text_style(k, .Body, k.theme.foreground).overflow_wrap(.Anywhere)),
+    ]
+    if stacked { words.push(zrowui_ui.text<Msg>(q.options[i].description, text_style(k, .Caption, if on { ask_quiet(k, 1u32) } else { k.theme.muted_foreground }).overflow_wrap(.Anywhere))) }
+    cells.push(zrowui_ui.col<Msg>(zrowui_ui.Style.new().min_width(0.0f32).flex_grow(1.0f32).flex_basis(0.0f32).justify_content(.Center), move words).with_key("words"))
+    let edge = half(28.0f32 * k.scale)
+    let slot = if lit && !q.multiple {
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().size(edge, edge).border_radius(std.f32.min(nested_radius(r, 2.0f32, 0.0f32), edge * 0.5f32)).background_color(k.theme.accent)
+            .align_items(.Center).justify_content(.Center), [icon<Msg>(.ArrowRight, k.size.icon, k.theme.accent_text)]).with_key("go")
+            .with_transition(fade()).with_enter(zrowui_engine.EnterMotion.fade())
+    } else {
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().size(edge, edge).align_items(.Center).justify_content(.Center), [ask_chip<Msg>(k, i + 1u64, q.multiple, on)]).with_key("chip")
+    }
+    cells.push(move slot)
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().min_height(half(height * k.scale)).align_items(.Center).gap(k.size.gap).border_radius(r)
+        .padding_tblr(half(4.0f32 * k.scale), half(6.0f32 * k.scale), half(4.0f32 * k.scale), half(12.0f32 * k.scale)), move cells)
+        .with_key("option-$i").with_test_id("$id-option-$i").with_role(if q.multiple { "checkbox" } else { "radio" })
+        .with_ax_label(q.options[i].label).with_state(.Checked, on)
+}
+
+/// One question at a time. Keys on the options: a digit picks, arrows move, left and right go between questions, Command+Enter continues.
+pub fn ask_questions<Msg: std.Clone>(k: Kit, id: str, questions: Vec<AskQuestion>, f: AskFlow, send: fn(move AskMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let total = questions.len()
+    if total == 0u64 || f.step >= f.answers.len() { return overlay_hidden<Msg>() }
+    let step = std.num.min(f.step, total - 1u64)
+    let q = questions[step].clone()
+    let a = f.answers[step].clone()
+    let muted = k.theme.muted_foreground
+    let side = half(20.0f32 * k.scale)
+    let bleed = half(12.0f32 * k.scale)
+    let body: Vec<zrowui_ui.View<Msg>> = [
+        text<Msg>(k, q.title, .Title, k.theme.foreground).merge_style(zrowui_ui.Style.new().overflow_wrap(.Anywhere)).with_role("heading"),
+    ]
+    if !q.options.is_empty() {
+        let rows: Vec<zrowui_ui.View<AskMsg>> = []
+        for i in 0u64..q.options.len() { rows.push(ask_option<AskMsg>(k, id, q, a, i, f.hover.is_active(i.to_u32()))) }
+        let list = fluid_list<AskMsg>(k, FluidListProps.new("$id-options"), f.hover, move rows, ask_hover)
+            .with_role(if q.multiple { "group" } else { "radiogroup" }).with_ax_label(q.title)
+            .merge_style(zrowui_ui.Style.new().margin_left(-bleed).margin_right(-bleed))
+            .when(.FocusVisible, zrowui_ui.Style.new().outline(0.0f32, 0.0f32, k.theme.focus))
+            .on_key("ArrowLeft", .Back).on_key("ArrowRight", .Go(step + 1u64))
+        for i in 0u64..std.num.min(9u64, q.options.len()) { list = list.on_key("${i + 1u64}", .Pick(i)) }
+        if f.by_key { list = list.autofocus() }
+        body.push(list.map(send))
+    }
+    if q.other {
+        let line = k.size.pair(.Body).line_height
+        let pad = half((if k.size.variant == .Compact { 6.0f32 } else { 10.0f32 }) * k.scale)
+        let own = !a.other.trim().is_empty()
+        let field = zrowui_ui.text_field<Msg>("$id-other", a.other, if q.options.is_empty() { "Write your answer" } else { "Something else" },
+            text_style(k, .Body, k.theme.foreground).padding_xy(0.0f32, pad).min_height(line + pad * 2.0f32).min_width(0.0f32).flex_grow(1.0f32).flex_basis(0.0f32))
+            .with_ax_label("Your own answer").placeholder_color(muted).selection_color(k.theme.selection).caret_color(k.theme.foreground)
+            .multiline(line * 5.0f32 + pad * 2.0f32, .Submits).on_change(send(.Other)).on_submit(send(.Continue))
+        if f.by_key && q.options.is_empty() { field = field.autofocus() }
+        let edge = half(28.0f32 * k.scale)
+        let mark = if own { ask_chip<Msg>(k, q.options.len() + 1u64, q.multiple, true) }
+            else { icon<Msg>(.Pencil, half(14.0f32 * k.scale), muted) }
+        body.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().margin_left(-bleed).margin_right(-bleed).margin_top(2.0f32 - half(12.0f32 * k.scale)).align_items(.Start).border_radius(k.shape.bg)
+            .background_color(if own { k.theme.active } else { zrowui_ui.transparent() }).padding_tblr(0.0f32, half(6.0f32 * k.scale), 0.0f32, bleed), [
+            move field,
+            zrowui_ui.col<Msg>(zrowui_ui.Style.new().size(edge, line + pad * 2.0f32).align_items(.Center).justify_content(.Center).flex_shrink(0.0f32), [move mark]),
+        ]).with_test_id("$id-other-row").when(.Hovered, zrowui_ui.Style.new().background_color(if own { k.theme.active } else { k.theme.hover }))
+            .when(.FocusWithin, zrowui_ui.Style.new().background_color(if own { k.theme.active } else { k.theme.hover }).outline(1.0f32, 0.0f32, k.theme.border)).with_transition(tween(.Fast)))
+    }
+    let last = step + 1u64 == total
+    let small = k.with_size(.Compact)
+    let foot: Vec<zrowui_ui.View<Msg>> = []
+    if step > 0u64 { foot.push(button<Msg>(small, ButtonProps.new("Back").with_variant(.Ghost).with_icon(.ArrowLeft), send(.Back)).with_test_id("$id-back")) }
+    foot.push(zrowui_ui.spacer<Msg>(1.0f32))
+    foot.push(button<Msg>(small, ButtonProps.new("Skip").with_variant(.Ghost), send(.Skip)).with_test_id("$id-skip"))
+    if q.multiple || q.other || a.given() {
+        foot.push(button<Msg>(small, ButtonProps.new(if last { "Finish" } else { "Continue" }).with_disabled(!a.given())
+            .with_shortcut(["⌘", "↵"]), send(.Continue)).with_test_id("$id-continue"))
+    }
+    let kids: Vec<zrowui_ui.View<Msg>> = [
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).padding_tblr(half(14.0f32 * k.scale), half(14.0f32 * k.scale), half(4.0f32 * k.scale), side), [
+            zrowui_ui.text<Msg>("Question ${step + 1u64} of $total", text_style(k, .Caption, muted).tabular_nums()).with_test_id("$id-count"),
+            zrowui_ui.spacer<Msg>(1.0f32),
+            carousel_dots<AskMsg>(k, total, step, ask_go).map(send),
+        ]),
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(half(12.0f32 * k.scale)).padding_xy(side, half(4.0f32 * k.scale)), move body).with_key("question-${q.id}")
+            .with_transition(spring(.Moderate)).with_enter(zrowui_engine.EnterMotion.fade().from_offset(0.0f32, 4.0f32)),
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(half(4.0f32 * k.scale)).padding_tblr(half(8.0f32 * k.scale), half(14.0f32 * k.scale), half(14.0f32 * k.scale), half(12.0f32 * k.scale)), move foot),
+    ]
+    ask_card<Msg>(k, id, move kids).on_key("Mod+Enter", send(.Continue)).with_ax_label("Question ${step + 1u64} of $total")
+}
+
+fn ask_card<Msg>(k: Kit, id: str, move kids: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().width_pct(100.0f32).max_width(half(520.0f32 * k.scale)).min_width(0.0f32).flex_shrink(0.0f32).clip(true)
+        .border_radius(k.shape.container).background_color(k.above(2u32).surface()).border(1.0f32, k.theme.border), move kids).with_test_id(id).with_role("group")
+}
+
+/// What was answered, once the flow is done.
+pub fn ask_summary<Msg: std.Clone>(k: Kit, id: str, questions: Vec<AskQuestion>, f: AskFlow, restart: Msg) -> zrowui_ui.View<Msg> {
+    let side = half(20.0f32 * k.scale)
+    let rows: Vec<zrowui_ui.View<Msg>> = [
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(k.size.gap), [
+            icon<Msg>(.CircleCheck, k.size.icon, k.theme.foreground), text<Msg>(k, "All set", .Subtitle, k.theme.foreground), zrowui_ui.spacer<Msg>(1.0f32),
+            button<Msg>(k.with_size(.Compact), ButtonProps.new("Change answers").with_variant(.Ghost), restart).with_test_id("$id-restart"),
+        ]),
+    ]
+    for i in 0u64..questions.len() {
+        rows.push(zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(half(2.0f32 * k.scale)), [
+            text<Msg>(k, questions[i].title, .Caption, k.theme.muted_foreground), text<Msg>(k, f.answer_text(questions, i), .Body, k.theme.foreground),
+        ]))
+    }
+    ask_card<Msg>(k, id, [zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(half(12.0f32 * k.scale)).padding_xy(side, half(16.0f32 * k.scale)), move rows)])
+        .with_ax_label("Your answers").with_key("summary").with_transition(spring(.Moderate)).with_enter(zrowui_engine.EnterMotion.fade().from_offset(0.0f32, 4.0f32))
+}
+
+fn ask_hover(move m: FluidHoverMsg) -> AskMsg { .Hover(m) }
+fn ask_go(i: u64) -> AskMsg { .Go(i) }
+
+/// The short form: one question with one answer. Test ids are `answer-0`, `answer-1` and on.
+pub fn ask_user_questions<Msg: std.Clone>(k: Kit, title: str, choices: Vec<str>, selected: Option<u64>, send: fn(u64) -> Msg) -> zrowui_ui.View<Msg> {
+    let q = AskQuestion.new("one", title, [AskOption.new(c) for c in choices])
+    let a = AskAnswer.new()
+    if selected is .Some(i) { a.picked = [i] }
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..choices.len() {
+        rows.push(ask_option<Msg>(k, "answer", q, a, i, false).with_test_id("answer-$i").on_click(send(i)).with_transition(tween(.Fast))
+            .merge_style(zrowui_ui.Style.new().cursor(.Pointer).hover_bg(k.theme.hover)).when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus)))
+    }
+    let bleed = half(12.0f32 * k.scale)
+    ask_card<Msg>(k, "ask-user-questions", [zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(half(12.0f32 * k.scale)).padding_xy(half(20.0f32 * k.scale), half(16.0f32 * k.scale)), [
+        text<Msg>(k, title, .Title, k.theme.foreground),
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(2.0f32).margin_left(-bleed).margin_right(-bleed), move rows).with_role("radiogroup").with_ax_label(title).roving(.Vertical),
+    ])])
+}

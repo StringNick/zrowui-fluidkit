@@ -1,0 +1,388 @@
+namespace fluid_gallery
+
+pub struct MotionState {
+    pub folders: zrowui_fluidkit.FluidHover
+    pub formats: zrowui_fluidkit.FluidHover
+    pub people: zrowui_fluidkit.FluidHover
+    pub tools: zrowui_fluidkit.FluidHover
+    pub folder: u32
+    pub format: u32
+    pub invited: Vec<bool>
+    pub tool: u32
+    pub reach: bool
+    pub right: bool
+    pub detail: bool
+    pub loading: bool
+    pub replay: u32
+    pub offset: f32
+}
+
+pub fn MotionState.new() -> MotionState {
+    MotionState {
+        folders: zrowui_fluidkit.FluidHover.new(), formats: zrowui_fluidkit.FluidHover.new(),
+        people: zrowui_fluidkit.FluidHover.new(), tools: zrowui_fluidkit.FluidHover.new(),
+        folder: 1u32, format: 0u32, invited: [true, true, false, true, false], tool: 0u32, reach: true,
+        right: false, detail: true, loading: true, replay: 0u32, offset: 0.0f32,
+    }
+}
+
+pub enum MotionMsg {
+    Folder(zrowui_fluidkit.FluidHoverMsg),
+    Format(zrowui_fluidkit.FluidHoverMsg),
+    Person(zrowui_fluidkit.FluidHoverMsg),
+    Tool(zrowui_fluidkit.FluidHoverMsg),
+    Reach, Travel, Detail, Load, Replay, Scroll,
+}
+
+pub fn update_motion(mut s: MotionState, move msg: MotionMsg, ev: zrowui_ui.UiEvent) {
+    match move msg {
+        .Folder(m) => if s.folders.update(move m, ev) is .Some(i) { s.folder = i }
+        .Format(m) => if s.formats.update(move m, ev) is .Some(i) { s.format = i }
+        .Person(m) => if s.people.update(move m, ev) is .Some(i) { s.invited[i.to_u64()] = !s.invited[i.to_u64()] }
+        .Tool(m) => if s.tools.update(move m, ev) is .Some(i) { s.tool = i }
+        .Reach => s.reach = !s.reach
+        .Travel => s.right = !s.right
+        .Detail => s.detail = !s.detail
+        .Load => s.loading = !s.loading
+        .Replay => s.replay += 1u32
+        .Scroll => s.offset = ev.scroll_y
+    }
+}
+
+/// Everything the three pages show. Their sections ask for less.
+pub fn MotionState.sig(s: MotionState, base: zrowui_ui.Sig) -> zrowui_ui.Sig {
+    let sig = s.tool_sig(s.people_sig(s.format_sig(s.folder_sig(base))))
+    sig.flag(s.right).flag(s.detail).flag(s.loading).num(s.replay.to_u64()).real(s.offset)
+}
+fn MotionState.folder_sig(s: MotionState, base: zrowui_ui.Sig) -> zrowui_ui.Sig { s.folders.signature(base).num(s.folder.to_u64()) }
+fn MotionState.format_sig(s: MotionState, base: zrowui_ui.Sig) -> zrowui_ui.Sig { s.formats.signature(base).num(s.format.to_u64()).num(s.folder.to_u64()) }
+fn MotionState.people_sig(s: MotionState, base: zrowui_ui.Sig) -> zrowui_ui.Sig {
+    let sig = s.people.place_signature(base)
+    for on in s.invited { sig = sig.flag(on) }
+    sig
+}
+fn MotionState.tool_sig(s: MotionState, base: zrowui_ui.Sig) -> zrowui_ui.Sig { s.tools.signature(base).num(s.tool.to_u64()).flag(s.reach) }
+
+fn motion_folder(move m: zrowui_fluidkit.FluidHoverMsg) -> Msg { .Motion(.Folder(move m)) }
+fn motion_format(move m: zrowui_fluidkit.FluidHoverMsg) -> Msg { .Motion(.Format(move m)) }
+fn motion_person(move m: zrowui_fluidkit.FluidHoverMsg) -> Msg { .Motion(.Person(move m)) }
+fn motion_tool(move m: zrowui_fluidkit.FluidHoverMsg) -> Msg { .Motion(.Tool(move m)) }
+
+fn motion_action(k: zrowui_fluidkit.Kit, label: str, glyph: zrowui_fluidkit.IconName, id: str, move msg: MotionMsg) -> zrowui_ui.View<Msg> {
+    zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new(label).with_variant(.Secondary).with_icon(glyph), .Motion(move msg))
+        .with_test_id("motion-$id").merge_style(zrowui_ui.Style.new().align_self(.Center))
+}
+
+fn hover_row_style(k: zrowui_fluidkit.Kit) -> zrowui_ui.Style {
+    zrowui_ui.Style.new().align_items(.Center).gap(k.size.gap + 2.0f32).height(k.size.control)
+        .padding_xy(k.size.item_px, 0.0f32).border_radius(k.shape.bg)
+}
+
+/// The ink of the second, quiet text of a row, which stands on what the row is filled with.
+fn detail_ink(k: zrowui_fluidkit.Kit, selected: bool, hovered: bool) -> zrowui_core_tree.Color {
+    let ground = k.surface()
+    if selected { ground = zrowui_fluidkit.over(ground, k.theme.active) }
+    if hovered { ground = zrowui_fluidkit.over(ground, k.theme.hover) }
+    zrowui_fluidkit.quiet_on(k.theme, ground)
+}
+
+fn folder_names() -> Vec<str> { ["Brand assets", "Campaigns", "Product shots", "Press kit", "Archive"] }
+fn format_names() -> Vec<str> { ["PNG", "JPEG", "WebP", "SVG"] }
+
+fn folder_row(k: zrowui_fluidkit.Kit, i: u64, chosen: bool, active: bool) -> zrowui_ui.View<Msg> {
+    let name = folder_names()[i]
+    let glyphs: Vec<zrowui_fluidkit.IconName> = [.Layers, .Folder, .Image, .FileText, .Archive]
+    let counts = ["18 files", "32 files", "64 files", "7 files", "123 files"]
+    let ink = if chosen || active { k.theme.foreground } else { k.theme.muted_foreground }
+    let style = hover_row_style(k)
+    if chosen { style = style.background_color(k.theme.active) }
+    zrowui_ui.row<Msg>(style, [
+        zrowui_fluidkit.thickening_icon<Msg>(glyphs[i], k.size.icon, ink, chosen, ""),
+        zrowui_fluidkit.weight_label<Msg>(k, name, .Body, ink, chosen),
+        zrowui_ui.spacer<Msg>(1.0f32),
+        zrowui_fluidkit.text<Msg>(k, counts[i], .Caption, detail_ink(k, chosen, active)),
+    ]).with_ax_label(name).with_state(.Selected, chosen)
+}
+
+fn folder_list(k: zrowui_fluidkit.Kit, mut s: State, sig: zrowui_ui.Sig) -> zrowui_ui.View<Msg> {
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    let count = folder_names().len().to_u32()
+    for i in 0u32..count {
+        let key = "motion-folder-$i"
+        let chosen = s.motion.folder == i
+        let active = s.motion.folders.is_active(i)
+        let row_sig = s.motion.folders.row_signature(sig.flag(chosen).flag(active), i, count)
+        rows.push(if s.keeps_part(key, row_sig) { zrowui_ui.kept<Msg>(key).with_test_id(key) } else {
+            folder_row(k, i.to_u64(), chosen, active).with_key(key)
+        })
+    }
+    zrowui_fluidkit.fluid_list<Msg>(k, zrowui_fluidkit.FluidListProps.new("motion-folder"), s.motion.folders, move rows, motion_folder).with_ax_label("Destination")
+}
+
+fn format_strip(k: zrowui_fluidkit.Kit, s: MotionState) -> zrowui_ui.View<Msg> {
+    let options: Vec<zrowui_ui.View<Msg>> = []
+    let types = format_names()
+    for i in 0u64..types.len() {
+        let chosen = s.format == i.to_u32()
+        let ink = if chosen || s.formats.is_active(i.to_u32()) { k.theme.foreground } else { k.theme.muted_foreground }
+        let style = zrowui_ui.Style.new().height(k.size.control).flex_grow(1.0f32).flex_basis(0.0f32)
+            .align_items(.Center).justify_content(.Center).border_radius(k.shape.bg)
+        if chosen { style = style.background_color(k.theme.active) }
+        options.push(zrowui_ui.row<Msg>(style, [zrowui_fluidkit.weight_label<Msg>(k, types[i], .Body, ink, chosen)])
+            .with_key(types[i]).with_ax_label(types[i]).with_state(.Selected, chosen))
+    }
+    let strip = zrowui_fluidkit.fluid_list<Msg>(k, zrowui_fluidkit.FluidListProps.new("motion-format").with_axis(.X), s.formats, move options, motion_format)
+        .with_ax_label("Format")
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(12.0f32), [
+        move strip,
+        zrowui_fluidkit.text<Msg>(k, "Saves as ${types[s.format.to_u64()]} in ${folder_names()[s.folder.to_u64()]}.", .Caption, k.theme.muted_foreground)
+            .merge_style(zrowui_ui.Style.new().align_self(.Center)),
+    ])
+}
+
+fn people_list(k: zrowui_fluidkit.Kit, mut state: State, base: zrowui_ui.Sig) -> zrowui_ui.View<Msg> {
+    let names = ["Maya Chen", "Leo Okafor", "Ada Lindqvist", "Sam Rivera", "Noor Haddad"]
+    let roles = ["Design", "Engineering", "Research", "Product", "Support"]
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    let count = names.len().to_u32()
+    for i in 0u64..names.len() {
+        let on = state.motion.invited[i]
+        let hot = state.motion.people.is_active(i.to_u32())
+        let key = "motion-person-$i"
+        if state.keeps_part(key, state.motion.people.row_signature(base.flag(on).flag(hot), i.to_u32(), count)) {
+            rows.push(zrowui_ui.kept<Msg>(key).with_test_id(key))
+            continue
+        }
+        let ink = if on || hot { k.theme.foreground } else { k.theme.muted_foreground }
+        rows.push(zrowui_ui.row<Msg>(hover_row_style(k), [
+            zrowui_fluidkit.check_square<Msg>(k, if on { .Checked } else { .Empty }, false),
+            zrowui_fluidkit.weight_label<Msg>(k, names[i], .Body, ink, on),
+            zrowui_ui.spacer<Msg>(1.0f32),
+            zrowui_fluidkit.text<Msg>(k, roles[i], .Caption, detail_ink(k, on, hot)),
+        ]).with_key(key).with_role("checkbox").with_ax_label(names[i]).with_state(.Checked, on))
+    }
+    let s = state.motion
+    let fills = zrowui_fluidkit.selection_fills<Msg>(k, "motion-person", s.people.measured(names.len()).view_of(), s.invited.view_of())
+    zrowui_fluidkit.fluid_list_over<Msg>(k, zrowui_fluidkit.FluidListProps.new("motion-person"), s.people, move fills, move rows, motion_person)
+        .with_ax_label("People")
+}
+
+fn tool_grid(k: zrowui_fluidkit.Kit, s: MotionState) -> zrowui_ui.View<Msg> {
+    let glyphs: Vec<zrowui_fluidkit.IconName> = [.Pencil, .Image, .Table, .Code, .Link, .Calendar, .MessageSquare, .Paperclip]
+    let labels = ["Draw", "Image", "Table", "Code", "Link", "Date", "Comment", "File"]
+    let edge = 64.0f32 * k.scale
+    let cells: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..labels.len() {
+        let chosen = s.tool == i.to_u32()
+        let ink = if chosen || s.tools.is_active(i.to_u32()) { k.theme.foreground } else { k.theme.muted_foreground }
+        let style = zrowui_ui.Style.new().size(edge, edge).align_items(.Center).justify_content(.Center).gap(6.0f32).border_radius(k.shape.bg)
+        if chosen { style = style.background_color(k.theme.active) }
+        cells.push(zrowui_ui.col<Msg>(style, [
+            zrowui_fluidkit.thickening_icon<Msg>(glyphs[i], k.size.icon + 2.0f32, ink, chosen, ""),
+            zrowui_fluidkit.weight_label<Msg>(k, labels[i], .Caption, ink, chosen),
+        ]).with_key(labels[i]).with_ax_label(labels[i]).with_state(.Selected, chosen))
+    }
+    let props = zrowui_fluidkit.FluidListProps.new("motion-tool").with_axis(.XY).with_gap(12.0f32).with_nearest(s.reach)
+        .with_gap_click(if s.reach { .Nearest } else { .Exact })
+    let grid = zrowui_fluidkit.fluid_list<Msg>(k, props, s.tools, move cells, motion_tool).with_ax_label("Insert")
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(20.0f32), [
+        move grid,
+        zrowui_fluidkit.switch<Msg>(k, zrowui_fluidkit.SwitchProps.new("Reach across gaps", s.reach), .Motion(.Reach)).with_test_id("motion-reach")
+            .merge_style(zrowui_ui.Style.new().align_self(.Center)),
+    ])
+}
+
+pub fn hover_page(k: zrowui_fluidkit.Kit, mut s: State) -> zrowui_ui.View<Msg> {
+    let base = s.kit_sig()
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    let sig = s.motion.folder_sig(base)
+    rows.push(if s.keeps_part("folders", sig) { zrowui_ui.kept<Msg>("folders") } else {
+        section(k, "Destination", "Move along the list or use the arrow keys, then press Enter to choose a folder.",
+            narrow(420.0f32 * k.scale, folder_list(k, mut s, base))).with_key("folders")
+    })
+    rows.push(if s.keeps_part("people", s.motion.people_sig(base)) { zrowui_ui.kept<Msg>("people") } else {
+        section(k, "Merging selection", "Neighbours join into one block, and split again when one of them leaves.",
+            narrow(420.0f32 * k.scale, people_list(k, mut s, base))).with_key("people")
+    })
+    rows.push(if s.keeps_part("formats", s.motion.format_sig(base)) { zrowui_ui.kept<Msg>("formats") } else {
+        section(k, "Along a row", "The same highlight runs sideways for options that sit next to each other.",
+            narrow(420.0f32 * k.scale, format_strip(k, s.motion))).with_key("formats")
+    })
+    rows.push(if s.keeps_part("tools", s.motion.tool_sig(base)) { zrowui_ui.kept<Msg>("tools") } else {
+        section(k, "In every direction", "In a grid the highlight takes the shortest way. It can also reach into the space between items.",
+            narrow(292.0f32 * k.scale, tool_grid(k, s.motion))).with_key("tools")
+    })
+    stack(move rows)
+}
+
+fn tier_name(tier: zrowui_fluidkit.SpringTier) -> str { match tier { .Fast => "Fast", .Moderate => "Moderate", .Slow => "Slow" } }
+
+fn spring_track(k: zrowui_fluidkit.Kit, tier: zrowui_fluidkit.SpringTier, right: bool) -> zrowui_ui.View<Msg> {
+    let edge = 24.0f32 * k.scale
+    let marker = zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().size(edge, edge)
+        .background_color(k.theme.accent).border_radius(zrowui_fluidkit.nested_radius(k.shape.container, 4.0f32, 0.0f32)), [])
+        .with_key("marker").with_transition(zrowui_fluidkit.spring(tier).only(zrowui_engine.MOTION_POSITION))
+    let track = zrowui_ui.Style.new().background_color(k.theme.hover).border_radius(k.shape.container)
+        .padding(4.0f32).flex_grow(1.0f32).justify_content(if right { .End } else { .Start })
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(k.size.px), [
+        zrowui_fluidkit.text<Msg>(k, tier_name(tier), .Body, k.theme.foreground).merge_style(zrowui_ui.Style.new().width(72.0f32 * k.scale).flex_shrink(0.0f32)),
+        zrowui_ui.row<Msg>(track, [move marker]),
+        zrowui_fluidkit.text<Msg>(k, "${zrowui_fluidkit.spring_spec(tier).duration_ms} ms", .Caption, k.theme.muted_foreground)
+            .merge_style(zrowui_ui.Style.new().width(44.0f32 * k.scale).flex_shrink(0.0f32).text_align(.Right)),
+    ])
+}
+
+fn springs_block(k: zrowui_fluidkit.Kit, right: bool) -> zrowui_ui.View<Msg> {
+    let tracks: Vec<zrowui_ui.View<Msg>> = []
+    let tiers: Vec<zrowui_fluidkit.SpringTier> = [.Fast, .Moderate, .Slow]
+    for tier in tiers { tracks.push(spring_track(k, tier, right)) }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(24.0f32), [
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(12.0f32), move tracks),
+        motion_action(k, if right { "Move left" } else { "Move right" }, if right { .ArrowLeft } else { .ArrowRight }, "travel", .Travel),
+    ])
+}
+
+fn details_block(k: zrowui_fluidkit.Kit, open: bool) -> zrowui_ui.View<Msg> {
+    let panel: Vec<zrowui_ui.View<Msg>> = []
+    if open {
+        panel.push(zrowui_fluidkit.elevated<Msg>(k, 2u32, .None, [
+            zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(k.size.px).align_items(.Center), [
+                zrowui_fluidkit.icon<Msg>(.CircleCheck, k.size.icon, k.theme.success),
+                zrowui_ui.col<Msg>(zrowui_ui.Style.new().flex_grow(1.0f32).min_width(0.0f32).gap(2.0f32), [
+                    zrowui_fluidkit.text<Msg>(k, "All changes saved", .Subtitle, k.theme.foreground),
+                    zrowui_fluidkit.text<Msg>(k, "Release notes, edited by Maya", .Caption, k.theme.muted_foreground),
+                ]),
+                zrowui_fluidkit.text<Msg>(k, "Just now", .Caption, k.theme.muted_foreground),
+            ]),
+        ]).merge_style(zrowui_ui.Style.new().padding(16.0f32)).with_key("details").with_transition(zrowui_fluidkit.spring(.Slow))
+            .with_enter(zrowui_engine.EnterMotion.fade().nested().from_scale(0.96f32))
+            .with_exit(zrowui_fluidkit.exit_for(.Slow).to_scale(0.96f32)))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(20.0f32), [
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().height(76.0f32 * k.scale).justify_content(.Center), move panel),
+        motion_action(k, if open { "Hide details" } else { "Show details" }, if open { .EyeOff } else { .Eye }, "detail", .Detail),
+    ])
+}
+
+fn tier_table(k: zrowui_fluidkit.Kit) -> zrowui_ui.View<Msg> {
+    let tiers: Vec<zrowui_fluidkit.SpringTier> = [.Fast, .Moderate, .Slow]
+    let uses = ["Hover, press and focus", "Menus, tabs and selection", "Dialogs, drawers and panels"]
+    let t = k.theme
+    let wide = zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(0.0f32).min_width(0.0f32)
+    let last = zrowui_ui.Style.new().width(52.0f32 * k.scale).flex_shrink(0.0f32).text_align(.Right)
+    let rows: Vec<zrowui_ui.View<Msg>> = [
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(12.0f32).padding_tblr(0.0f32, 0.0f32, 8.0f32, 0.0f32), [
+            zrowui_fluidkit.text<Msg>(k, "Speed", .Caption, t.muted_foreground).merge_style(wide.clone()),
+            zrowui_fluidkit.text<Msg>(k, "Enter", .Caption, t.muted_foreground).merge_style(last.clone()),
+            zrowui_fluidkit.text<Msg>(k, "Exit", .Caption, t.muted_foreground).merge_style(last.clone()),
+        ]),
+    ]
+    for i in 0u64..tiers.len() {
+        let spec = zrowui_fluidkit.spring_spec(tiers[i])
+        rows.push(hairline(k))
+        rows.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(12.0f32).align_items(.Center).padding_xy(0.0f32, 10.0f32), [
+            zrowui_ui.col<Msg>(wide.clone(), [
+                zrowui_fluidkit.text<Msg>(k, tier_name(tiers[i]), .Body, t.foreground),
+                zrowui_fluidkit.text<Msg>(k, uses[i], .Caption, t.muted_foreground),
+            ]),
+            zrowui_fluidkit.text<Msg>(k, "${spec.duration_ms} ms", .Body, t.foreground).merge_style(last.clone()),
+            zrowui_fluidkit.text<Msg>(k, "${spec.exit_ms} ms", .Body, t.foreground).merge_style(last.clone()),
+        ]))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new(), move rows)
+}
+
+pub fn motion_page(k: zrowui_fluidkit.Kit, mut s: State) -> zrowui_ui.View<Msg> {
+    let base = s.kit_sig()
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    rows.push(if s.keeps_part("springs", base.flag(s.motion.right)) { zrowui_ui.kept<Msg>("springs") } else {
+        section(k, "Spring speeds", "Reverse direction mid-flight to compare how the three markers settle.", springs_block(k, s.motion.right)).with_key("springs")
+    })
+    rows.push(if s.keeps_part("exits", base.flag(s.motion.detail)) { zrowui_ui.kept<Msg>("exits") } else {
+        section(k, "Enter and exit", "The panel springs open and leaves with a shorter fade, so it never holds you up.",
+            narrow(420.0f32 * k.scale, details_block(k, s.motion.detail))).with_key("exits")
+    })
+    rows.push(if s.keeps_part("tiers", base) { zrowui_ui.kept<Msg>("tiers") } else {
+        section(k, "Choosing a speed", "Pick by the size of the thing that moves, not by its importance.", tier_table(k)).with_key("tiers")
+    })
+    rows.push(if s.keeps_part("calm", base.flag(s.reduced)) { zrowui_ui.kept<Msg>("calm") } else {
+        section(k, "Reduced motion", "Everything still arrives, but nothing travels. The system setting is respected as well.",
+            zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center), [
+                zrowui_fluidkit.switch<Msg>(k, zrowui_fluidkit.SwitchProps.new("Reduce motion", s.reduced), .Reduce).with_test_id("reduce"),
+            ])).with_key("calm")
+    })
+    stack(move rows)
+}
+
+fn story_intro(k: zrowui_fluidkit.Kit, replay: u32) -> zrowui_ui.View<Msg> {
+    let middle = zrowui_ui.Style.new().align_self(.Center).text_align(.Center)
+    let titles: Vec<zrowui_ui.View<Msg>> = [
+        zrowui_fluidkit.text<Msg>(k, "A day on the coast", .Display, k.theme.foreground).merge_style(middle.clone()),
+        zrowui_fluidkit.text<Msg>(k, "Seven photographs by Lina Park", .Body, k.theme.muted_foreground).merge_style(middle),
+        motion_action(k, "Replay", .RotateCcw, "replay", .Replay).merge_style(zrowui_ui.Style.new().margin_top(12.0f32)),
+    ]
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().padding_xy(0.0f32, 20.0f32), [
+        zrowui_fluidkit.reveal_items<Msg>(k, .Landing, move titles).with_key("intro-$replay"),
+    ])
+}
+
+fn photo_index(k: zrowui_fluidkit.Kit, offset: f32) -> zrowui_ui.View<Msg> {
+    let names = ["First light", "Breakwater", "At sea", "The headland", "High tide", "Along the pier", "The ferry home"]
+    let labels = ["05:12", "06:20", "08:45", "11:10", "14:35", "17:26", "19:14"]
+    let content: Vec<zrowui_ui.View<Msg>> = []
+    let height = 56.0f32 * k.scale
+    let viewport = height * 4.0f32
+    for i in 0u64..names.len() {
+        let row = zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(height).align_items(.Center).gap(k.size.px).padding_xy(16.0f32, 0.0f32), [
+            zrowui_fluidkit.icon<Msg>(.Image, k.size.icon, k.theme.muted_foreground),
+            zrowui_fluidkit.text<Msg>(k, names[i], .Body, k.theme.foreground),
+            zrowui_ui.spacer<Msg>(1.0f32),
+            zrowui_fluidkit.text<Msg>(k, labels[i], .Caption, k.theme.muted_foreground),
+        ])
+        let p = zrowui_fluidkit.RevealProps { preset: .LandingSubtle, scroll: i >= 4u64, step: i.to_u32() }
+        let style = p.scroll_style(height * i.to_f32() - offset, height, viewport)
+        content.push(zrowui_ui.col<Msg>(style.height(height).flex_shrink(0.0f32), [
+            zrowui_fluidkit.reveal<Msg>(k, p, move row),
+        ]).with_key(names[i]))
+    }
+    zrowui_fluidkit.scroll_area<Msg>(k, zrowui_fluidkit.ScrollAreaProps { fades: true, fade_reach: 22.0f32 },
+        zrowui_ui.Style.new().height(viewport), move content)
+        .with_test_id("motion-scroll").with_ax_label("Photos").on_scroll(.Motion(.Scroll))
+}
+
+fn photo_details(k: zrowui_fluidkit.Kit, loading: bool) -> zrowui_ui.View<Msg> {
+    let story = zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(8.0f32), [
+        zrowui_fluidkit.text<Msg>(k, "First light", .Body, k.theme.foreground),
+        zrowui_fluidkit.text<Msg>(k, "North pier, 05:12", .Body, k.theme.muted_foreground),
+        zrowui_fluidkit.text<Msg>(k, "35 mm, ISO 400", .Body, k.theme.muted_foreground),
+    ])
+    let edge = k.size.pair(.Body).line_height * 3.0f32 + 16.0f32
+    let hold = zrowui_fluidkit.skeleton<Msg>(k, zrowui_fluidkit.SkeletonProps { width: .Some(edge), height: .Some(edge), radius: .Some(k.shape.item) })
+    let picture = zrowui_ui.col<Msg>(zrowui_ui.Style.new().size(edge, edge).border_radius(k.shape.item).background_color(k.theme.active)
+        .align_items(.Center).justify_content(.Center), [zrowui_fluidkit.icon<Msg>(.Image, 24.0f32 * k.scale, k.theme.muted_foreground)])
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(24.0f32), [
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(16.0f32).align_items(.Center), [
+            zrowui_fluidkit.reveal_swap<Msg>(k, loading, move hold, move picture),
+            zrowui_fluidkit.reveal_swap<Msg>(k, loading, zrowui_fluidkit.skeleton_lines<Msg>(k, 3u32), move story)
+                .merge_style(zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(0.0f32)),
+        ]),
+        motion_action(k, if loading { "Show details" } else { "Load again" }, if loading { .Eye } else { .RefreshCw }, "load", .Load),
+    ])
+}
+
+pub fn reveal_page(k: zrowui_fluidkit.Kit, mut s: State) -> zrowui_ui.View<Msg> {
+    let base = s.kit_sig()
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    rows.push(if s.keeps_part("intro", base.num(s.motion.replay.to_u64())) { zrowui_ui.kept<Msg>("intro") } else {
+        section(k, "Staggered entrance", "The title arrives first, followed by the credit and the action.", story_intro(k, s.motion.replay)).with_key("intro")
+    })
+    rows.push(if s.keeps_part("index", base.real(s.motion.offset)) { zrowui_ui.kept<Msg>("index") } else {
+        section(k, "Reveal on scroll", "Rows settle as they come into view, and the edges fade while there is more to see.",
+            narrow(420.0f32 * k.scale, photo_index(k, s.motion.offset))).with_key("index")
+    })
+    rows.push(if s.keeps_part("photo", base.flag(s.motion.loading)) { zrowui_ui.kept<Msg>("photo") } else {
+        section(k, "From loading to loaded", "The placeholder holds the space, so nothing below it moves.",
+            narrow(340.0f32 * k.scale, photo_details(k, s.motion.loading))).with_key("photo")
+    })
+    stack(move rows)
+}

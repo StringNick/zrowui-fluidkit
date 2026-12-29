@@ -1,0 +1,51 @@
+namespace zrowui_fluidkit
+
+fn command_hint(k: Kit, label: str, keys: Vec<str>) -> zrowui_ui.View<MenuAction> {
+    let row = zrowui_ui.row<MenuAction>(zrowui_ui.Style.new().gap(6.0f32 * k.scale).align_items(.Center).flex_shrink(0.0f32), [
+        zrowui_ui.text<MenuAction>(label, text_style(k, .Caption, k.theme.muted_foreground).no_wrap()),
+    ])
+    row.child(key_caps<MenuAction>(k, keys, false))
+}
+
+/// The search line stays in place while the list below it scrolls. Arrows move through the rows with the caret in the field.
+fn command_body(k: Kit, p: MenuProps, input_id: u32, mode: MenuMode) -> zrowui_ui.View<MenuAction> {
+    let r = menu_results(p, mode)
+    let command = mode == .Command
+    let compact = k.size.variant is .Compact
+    let (height, pad, gap) = if !command { (k.size.control, k.size.px, k.size.gap) }
+        else if compact { (40.0f32 * k.scale, 12.0f32 * k.scale, 8.0f32 * k.scale) } else { (48.0f32 * k.scale, 16.0f32 * k.scale, 10.0f32 * k.scale) }
+    let role: TypeRole = if command { .Subtitle } else { .Body }
+    let input = zrowui_ui.text_input<MenuAction>(input_id, p.state.query, p.placeholder,
+        text_style(k, role, k.theme.foreground).font_weight(400u16).align_self(.Stretch).min_width(0.0f32).flex_grow(1.0f32).flex_shrink(1.0f32))
+        .with_test_id("${p.id}-search").with_ax_label(p.label).on_change(.Query).autofocus()
+        .placeholder_color(k.theme.muted_foreground).selection_color(k.theme.selection).caret_color(k.theme.foreground)
+    let cells: Vec<zrowui_ui.View<MenuAction>> = [input_icon<MenuAction>(k, .Search), menu_keys(move input, p, r, true)]
+    if !p.state.query.is_empty() { cells.push(field_action<MenuAction>(k, "${p.id}-reset", "Clear search", .X, false, .Query).with_key("reset")) }
+    let header = zrowui_ui.row<MenuAction>(zrowui_ui.Style.new().height(height).padding_tblr(0.0f32, 8.0f32 * k.scale, 0.0f32, pad).gap(gap).align_items(.Center).flex_shrink(0.0f32)
+        .border_bottom(1.0f32, faint_border(k)), move cells).group("input")
+    let kids: Vec<zrowui_ui.View<MenuAction>> = [move header, menu_rows(k, p, mode, r)]
+    if command {
+        let hints: Vec<zrowui_ui.View<MenuAction>> = [command_hint(k, "Select", ["↑", "↓"]), command_hint(k, "Close", ["Esc"]), zrowui_ui.spacer<MenuAction>(1.0f32)]
+        if r.active is .Item(_) { hints.push(command_hint(k, p.action, ["↵"]).with_key("action")) }
+        kids.push(zrowui_ui.row<MenuAction>(zrowui_ui.Style.new().height(half((if compact { 32.0f32 } else { 40.0f32 }) * k.scale)).gap(16.0f32 * k.scale)
+            .align_items(.Center).padding_xy(pad, 0.0f32).flex_shrink(0.0f32).border_top(1.0f32, faint_border(k)), move hints))
+    }
+    zrowui_ui.col<MenuAction>(zrowui_ui.Style.new().flex_shrink(1.0f32).min_height(0.0f32), move kids).key_scope()
+}
+
+fn command_panel(k: Kit, p: MenuProps, input_id: u32) -> zrowui_ui.View<MenuAction> {
+    popup_surface<MenuAction>(k, [command_body(popup_kit(k), p, input_id, .Command).on_key("Escape", .Close)])
+        .merge_style(zrowui_ui.Style.new().max_height(440.0f32 * k.scale).width(p.width * k.scale).max_width_pct(100.0f32).clip(true))
+}
+
+pub fn command_menu<Msg>(k: Kit, p: MenuProps, input_id: u32, emit: fn(move MenuAction) -> Msg) -> zrowui_ui.View<Msg> {
+    command_panel(k, p, input_id).map(emit)
+}
+
+/// The panel hangs from a fixed line, so it does not jump while the results change.
+pub fn command_menu_dialog<Msg>(k: Kit, p: MenuProps, input_id: u32, emit: fn(move MenuAction) -> Msg) -> zrowui_ui.View<Msg> {
+    if !p.state.open { return overlay_hidden<Msg>() }
+    let panel = command_panel(k.above(2u32), p, input_id).on_key("Mod+K", .Close)
+        .with_transition(spring(.Moderate).only(zrowui_engine.MOTION_LOOK)).with_enter(zrowui_engine.EnterMotion.fade().from_scale(0.97f32).nested())
+    overlay_modal<MenuAction>(k, p.id, p.label, overlay_inset().padding(16.0f32).align_items(.Center).padding_top(96.0f32), move panel, .Close).map(emit)
+}

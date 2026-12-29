@@ -1,0 +1,307 @@
+namespace fluid_gallery
+
+pub struct FieldsState {
+    pub name: str
+    pub password: str
+    pub bio: str
+    pub seats: str
+    pub font: zrowui_fluidkit.NumberFieldState
+    pub spacing: zrowui_fluidkit.DecimalFieldState
+    pub revealed: bool = false
+    pub status: zrowui_fluidkit.InputCopyStatus
+    pub email: str = ""
+    pub query: str = ""
+    pub logo: str = ""
+    pub access: str = "Invited"
+    pub price: zrowui_fluidkit.NumberFieldState
+    pub width: zrowui_fluidkit.NumberFieldState
+    pub digest: bool = true
+    pub mentions: bool = true
+    pub sounds: bool = false
+    pub language: str = "English"
+    pub menu: zrowui_fluidkit.MenuState
+    pub samples: Vec<str>
+    pub saved: bool = true
+}
+
+pub fn FieldsState.new() -> FieldsState {
+    let dollars = zrowui_fluidkit.NumberFormat.new().with_prefix("$").with_groups(true)
+    let points = zrowui_fluidkit.NumberFormat.new().with_suffix(" pt")
+    FieldsState { name: "River Studio", password: "harbour-lights", bio: "Field recordings and films about the northern coast.", seats: "4",
+        font: zrowui_fluidkit.NumberFieldState.new(14).with_format(points), spacing: zrowui_fluidkit.DecimalFieldState.new(1.5f64, 2u32), status: .Idle,
+        price: zrowui_fluidkit.NumberFieldState.new(1200).with_format(dollars), width: zrowui_fluidkit.NumberFieldState.new(320).with_format(points),
+        menu: zrowui_fluidkit.MenuState.new(), samples: ["", "The last ferry", "river studio", "gull"] }
+}
+
+@derive(Copy)
+pub enum FieldsToggle { Digest, Mentions, Sounds }
+
+pub enum FieldsMsg {
+    Name, Password, Reveal, Bio, Copy, Seats(zrowui_fluidkit.NumberMsg), Font(zrowui_fluidkit.NumberMsg), Spacing(zrowui_fluidkit.NumberMsg),
+    Email, Query, Logo, Access(str), Price(zrowui_fluidkit.NumberMsg), Width(zrowui_fluidkit.NumberMsg), Toggle(FieldsToggle),
+    Language(zrowui_fluidkit.MenuAction), Reset, Sample(u32), Save,
+}
+
+pub fn update_fields(mut s: FieldsState, move msg: FieldsMsg, ev: zrowui_ui.UiEvent) {
+    match msg {
+        .Name => { s.name = ev.value.clone(); s.status = .Idle; s.saved = false }
+        .Password => { s.password = ev.value.clone() }
+        .Reveal => s.revealed = !s.revealed
+        .Bio => { s.bio = ev.value.clone(); s.saved = false }
+        .Copy => { s.status = .Idle }
+        .Seats(action) => { s.seats = zrowui_fluidkit.number_edit(s.seats, action, ev.value, 1, 50, 1) }
+        .Font(action) => s.font.handle(action, ev, 10, 24, 1)
+        .Spacing(action) => s.spacing.handle(action, ev, 1.0f64, 2.5f64, 0.25f64)
+        .Save => { s.saved = true }
+        .Sample(i) => { if i.to_u64() < s.samples.len() { s.samples[i.to_u64()] = ev.value.clone() } }
+        .Email => { s.email = ev.value.clone() }
+        .Query => { s.query = ev.value.clone() }
+        .Logo => { s.logo = if s.logo.is_empty() { "river-studio.svg" } else { "" } }
+        .Access(id) => { s.access = id.clone() }
+        .Price(action) => s.price.handle(action, ev, 0, 20000, 100)
+        .Width(action) => s.width.handle(action, ev, 0, 1200, 10)
+        .Toggle(which) => match which {
+            .Digest => s.digest = !s.digest
+            .Mentions => s.mentions = !s.mentions
+            .Sounds => s.sounds = !s.sounds
+        }
+        .Language(action) => {
+            s.menu.update(action, ev.value)
+            if action is .Pick(id) { s.language = id.clone(); s.menu.settle() }
+        }
+        .Reset => { s.font.value = 14; s.spacing.value = 1.5f64; s.language = "English" }
+    }
+}
+
+/// Repeats a held stepper and closes the language list. Call it every frame while `fields_wants_tick`.
+pub fn fields_tick(mut s: FieldsState, now_ms: u64) -> bool {
+    let font = s.font.tick(now_ms, 10, 24, 1)
+    let spacing = s.spacing.tick(now_ms, 1.0f64, 2.5f64, 0.25f64)
+    let price = s.price.tick(now_ms, 0, 20000, 100)
+    let width = s.width.tick(now_ms, 0, 1200, 10)
+    let menu = s.menu.tick(now_ms)
+    font || spacing || price || width || menu
+}
+
+pub fn fields_wants_tick(s: FieldsState) -> bool {
+    s.font.drive.is_holding() || s.spacing.drive.is_holding() || s.price.drive.is_holding() || s.width.drive.is_holding() || s.menu.wants_tick()
+}
+
+fn fields_font(move action: zrowui_fluidkit.NumberMsg) -> Msg { .Fields(.Font(action)) }
+fn fields_spacing(move action: zrowui_fluidkit.NumberMsg) -> Msg { .Fields(.Spacing(action)) }
+fn fields_seats(move action: zrowui_fluidkit.NumberMsg) -> Msg { .Fields(.Seats(action)) }
+fn fields_price(move action: zrowui_fluidkit.NumberMsg) -> Msg { .Fields(.Price(action)) }
+fn fields_width(move action: zrowui_fluidkit.NumberMsg) -> Msg { .Fields(.Width(action)) }
+fn fields_language(move action: zrowui_fluidkit.MenuAction) -> Msg { .Fields(.Language(move action)) }
+
+/// Columns that fold into one on a narrow page. Every cell keeps the same width.
+fn columns(k: zrowui_fluidkit.Kit, least: f32, move cells: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    for cell in move cells {
+        kids.push(zrowui_ui.col<Msg>(zrowui_ui.Style.new().flex_grow(1.0f32).flex_shrink(1.0f32).flex_basis(least * k.scale).min_width(0.0f32), [move cell]))
+    }
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().flex_wrap(.Wrap).gap(20.0f32 * k.scale).align_items(.Start), move kids)
+}
+
+/// A raised sheet for an example that stands for a piece of a product.
+fn sheet(k: zrowui_fluidkit.Kit, width: f32, move children: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    zrowui_fluidkit.elevated<Msg>(k, 1u32, .None, move children)
+        .merge_style(zrowui_ui.Style.new().padding(20.0f32 * k.scale).gap(20.0f32 * k.scale).width(width * k.scale).max_width_pct(100.0f32))
+}
+
+fn plain_field(k: zrowui_fluidkit.Kit, id: str, label: str, value: str, hint: str) -> zrowui_fluidkit.InputProps {
+    zrowui_fluidkit.InputProps.new(id, value, label).with_placeholder(hint)
+}
+
+fn fields_profile(k: zrowui_fluidkit.Kit, f: FieldsState) -> zrowui_ui.View<Msg> {
+    let name = zrowui_fluidkit.InputProps.new("fields-name", f.name, "Workspace name").with_invalid(f.name.trim().is_empty())
+    let label = zrowui_fluidkit.FieldProps.new(name.label).with_required(true).with_description("Shown in the sidebar and in invitations.")
+    if name.invalid { label = label.with_error("Enter a workspace name.") }
+    let long = zrowui_fluidkit.text_length(f.bio) > 80u32
+    let bio = zrowui_fluidkit.InputProps.new("fields-description", f.bio, "Description").with_placeholder("What is this workspace for?").with_invalid(long)
+    let about = zrowui_fluidkit.FieldProps.new(bio.label).with_hint("Optional").with_count(f.bio, 80u32)
+    if long { about = about.with_error("Use 80 characters or fewer.") }
+    let password = zrowui_fluidkit.InputProps.new("fields-password", f.password, "Guest password").with_placeholder("Set a password").with_password(!f.revealed)
+    let seats = zrowui_fluidkit.InputProps.new("fields-seats", f.seats, "Guest seats")
+    let blocked = name.invalid || long
+    sheet(k, 440.0f32, [
+        zrowui_fluidkit.input_group_stack<Msg>(k, [
+            zrowui_fluidkit.field<Msg>(k, label, zrowui_fluidkit.input<Msg>(k, name, .Fields(.Name))),
+            zrowui_fluidkit.field<Msg>(k, about, zrowui_fluidkit.text_area<Msg>(k, bio, zrowui_fluidkit.TextAreaProps.new().with_lines(2u32, 6u32), .Fields(.Bio))),
+        ]),
+        zrowui_fluidkit.field_separator<Msg>(k, "Guests"),
+        zrowui_fluidkit.input_group_stack<Msg>(k, [
+            zrowui_fluidkit.input_group<Msg>(k, password, .Some(.Lock), .Stacked, .Fields(.Password),
+                .Some(zrowui_fluidkit.password_toggle<Msg>(k, "fields-password", f.revealed, false, .Fields(.Reveal)))),
+            zrowui_fluidkit.field<Msg>(k, zrowui_fluidkit.FieldProps.new("Guest seats").with_hint("1 to 50"), zrowui_fluidkit.input_number<Msg>(k, seats, fields_seats)),
+        ]),
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(k.size.gap).justify_content(.End), [
+            zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new("Save changes").with_disabled(blocked || f.saved), .Fields(.Save)),
+        ]),
+    ])
+}
+
+fn fields_kinds(k: zrowui_fluidkit.Kit, f: FieldsState) -> zrowui_ui.View<Msg> {
+    let email = plain_field(k, "fields-email", "Email", f.email, "maya@river.studio")
+    let search = plain_field(k, "fields-search", "Search", f.query, "Search recordings")
+    let float = plain_field(k, "fields-floating", "City", f.query, "")
+    let line = plain_field(k, "fields-plain", "Artist", f.name, "Name")
+    columns(k, 220.0f32, [
+        zrowui_fluidkit.field<Msg>(k, zrowui_fluidkit.FieldProps.new("Artist"), zrowui_fluidkit.input<Msg>(k, line, .Fields(.Name))),
+        zrowui_fluidkit.input_field<Msg>(k, email, .Some(.Send), .Fields(.Email)),
+        zrowui_fluidkit.input_field<Msg>(k, search, .Some(.Search), .Fields(.Query)),
+        zrowui_fluidkit.field<Msg>(k, zrowui_fluidkit.FieldProps.new("Logo").with_description("SVG or PNG, up to 2 MB."),
+            zrowui_fluidkit.input_file<Msg>(k, "fields-logo", "Logo", f.logo, "Choose a file", false, .Fields(.Logo))),
+        zrowui_fluidkit.input_group<Msg>(k, float, .None, .Floating, .Fields(.Query), .None),
+        zrowui_fluidkit.input_group<Msg>(k, plain_field(k, "fields-floating-filled", "Workspace", f.name, ""), .Some(.Folder), .Floating, .Fields(.Name), .None),
+    ])
+}
+
+fn fields_states(k: zrowui_fluidkit.Kit, f: FieldsState) -> zrowui_ui.View<Msg> {
+    let spaced = f.samples[2].contains(" ")
+    let weakness: Vec<str> = []
+    if zrowui_fluidkit.text_length(f.samples[3]) < 8u32 { weakness.push("Use at least 8 characters.") }
+    let digit = false
+    for i in 0u64..f.samples[3].len() { let b = f.samples[3].byte(i); if b >= 48u8 && b <= 57u8 { digit = true } }
+    if !digit { weakness.push("Add a number.") }
+    let empty = plain_field(k, "fields-state-empty", "Empty", f.samples[0], "Track title")
+    let filled = plain_field(k, "fields-state-filled", "Filled", f.samples[1], "")
+    let locked = plain_field(k, "fields-state-read", "Read only", "RS-2048", "").with_read_only(true)
+    let off = plain_field(k, "fields-state-off", "Disabled", "Archived", "").with_disabled(true)
+    let bad = plain_field(k, "fields-state-bad", "Address", f.samples[2], "river-studio").with_invalid(spaced)
+    let weak = plain_field(k, "fields-state-weak", "New password", f.samples[3], "").with_invalid(!weakness.is_empty())
+    columns(k, 220.0f32, [
+        zrowui_fluidkit.field<Msg>(k, zrowui_fluidkit.FieldProps.new("Empty"), zrowui_fluidkit.input<Msg>(k, empty, .Fields(.Sample(0u32)))),
+        zrowui_fluidkit.field<Msg>(k, zrowui_fluidkit.FieldProps.new("Filled"), zrowui_fluidkit.input<Msg>(k, filled, .Fields(.Sample(1u32)))),
+        zrowui_fluidkit.field<Msg>(k, zrowui_fluidkit.FieldProps.new("Read only"), zrowui_fluidkit.input<Msg>(k, locked, .Fields(.Sample(9u32)))),
+        zrowui_fluidkit.field<Msg>(k, zrowui_fluidkit.FieldProps.new("Disabled").with_disabled(true), zrowui_fluidkit.input<Msg>(k, off, .Fields(.Sample(9u32)))),
+        zrowui_fluidkit.field<Msg>(k, zrowui_fluidkit.FieldProps.new("Address").with_required(true).with_error(if spaced { "Remove the space from the address." } else { "" }), zrowui_fluidkit.input<Msg>(k, bad, .Fields(.Sample(2u32)))),
+        zrowui_fluidkit.field<Msg>(k, zrowui_fluidkit.FieldProps.new("New password").with_errors(weakness), zrowui_fluidkit.input<Msg>(k, weak, .Fields(.Sample(3u32)))),
+    ])
+}
+
+fn fields_numbers(k: zrowui_fluidkit.Kit, f: FieldsState) -> zrowui_ui.View<Msg> {
+    let gap = zrowui_ui.Style.new().gap(4.0f32 * k.scale).min_width(0.0f32)
+    let price = zrowui_fluidkit.number_field_bounded<Msg>(k, "fields-price", zrowui_fluidkit.InputProps.new("price", "", "Budget"), f.price, 0, 20000, fields_price)
+    let width = zrowui_fluidkit.number_field_bounded<Msg>(k, "fields-width", zrowui_fluidkit.InputProps.new("width", "", "Width"), f.width, 0, 1200, fields_width)
+    let fixed = zrowui_fluidkit.number_field_bounded<Msg>(k, "fields-fixed", zrowui_fluidkit.InputProps.new("fixed", "", "Channels").with_disabled(true),
+        zrowui_fluidkit.NumberFieldState.new(2), 1, 8, fields_width)
+    columns(k, 200.0f32, [
+        zrowui_ui.col<Msg>(gap, [zrowui_fluidkit.number_scrub<Msg>(k, "fields-width-scrub", "Width", f.width.drive, false, fields_width), move width]),
+        zrowui_fluidkit.field<Msg>(k, zrowui_fluidkit.FieldProps.new("Budget").with_hint("Steps of $100"), move price),
+        zrowui_fluidkit.field<Msg>(k, zrowui_fluidkit.FieldProps.new("Channels").with_disabled(true), move fixed),
+    ])
+}
+
+fn fields_copies(k: zrowui_fluidkit.Kit, f: FieldsState) -> zrowui_ui.View<Msg> {
+    let base = zrowui_fluidkit.InputCopyProps.new("fields-copy", f.name).with_label("Workspace name").with_status(f.status)
+    let word = zrowui_fluidkit.InputCopyProps.new("fields-copy-word", f.name).with_label("With a word").with_variant(.Button).with_status(f.status)
+    let first = zrowui_fluidkit.InputCopyProps.new("fields-copy-first", f.name).with_label("Action first").with_leading(true).with_status(f.status)
+    let failed = zrowui_fluidkit.InputCopyProps.new("fields-copy-failed", f.name).with_label("Copy failed").with_variant(.Button).with_status(.Error)
+    let done = zrowui_fluidkit.InputCopyProps.new("fields-copy-done", f.name).with_label("Copied").with_variant(.Button).with_status(.Copied)
+    let off = zrowui_fluidkit.InputCopyProps.new("fields-copy-off", f.name).with_label("Disabled").with_disabled(true)
+    columns(k, 200.0f32, [zrowui_fluidkit.input_copy_row<Msg>(k, p, .Some(.Fields(.Copy))) for p in [move base, move word, move first, move done, move failed, move off]])
+}
+
+fn fields_choices(k: zrowui_fluidkit.Kit, f: FieldsState) -> zrowui_ui.View<Msg> {
+    let rows = [("Everyone", "Anyone with the link can listen."), ("Invited", "People you add by email."), ("Private", "Only you.")]
+    let cards: Vec<zrowui_ui.View<Msg>> = []
+    for row in rows {
+        let (title, note) = row
+        let on = f.access == title
+        cards.push(zrowui_fluidkit.field_choice_card<Msg>(k, "fields-access-$title", title, note, on, false, "radio", zrowui_fluidkit.radio_circle<Msg>(k, on), .Fields(.Access(title.clone()))))
+    }
+    zrowui_fluidkit.fieldset<Msg>(k, "Who can listen", "Applies to new recordings.", .Label, [columns(k.with_scale(k.scale), 200.0f32, move cards)])
+}
+
+fn fields_layouts(k: zrowui_fluidkit.Kit, f: FieldsState) -> zrowui_ui.View<Msg> {
+    let title = zrowui_fluidkit.InputProps.new("fields-layout-title", f.name, "Title")
+    let mail = zrowui_fluidkit.InputProps.new("fields-layout-mail", f.email, "Reply to").with_placeholder("maya@river.studio")
+    zrowui_fluidkit.input_group_stack<Msg>(k, [
+        zrowui_fluidkit.field<Msg>(k, zrowui_fluidkit.FieldProps.new("Title").with_orientation(.Responsive).with_label_width(88.0f32), zrowui_fluidkit.input<Msg>(k, title, .Fields(.Name))),
+        zrowui_fluidkit.field<Msg>(k, zrowui_fluidkit.FieldProps.new("Reply to").with_orientation(.Responsive).with_label_width(88.0f32).with_description("Listeners can answer to this address."), zrowui_fluidkit.input<Msg>(k, mail, .Fields(.Email))),
+    ]).merge_style(zrowui_ui.Style.new().max_width(560.0f32 * k.scale))
+}
+
+fn fields_sizes(k: zrowui_fluidkit.Kit, f: FieldsState) -> zrowui_ui.View<Msg> {
+    let cells: Vec<zrowui_ui.View<Msg>> = []
+    let sizes: Vec<zrowui_fluidkit.SizeVariant> = [.Default, .Compact]
+    for size in sizes {
+        let kit = k.with_size(size)
+        let name = if size is .Default { "Default" } else { "Compact" }
+        cells.push(zrowui_fluidkit.input_group_stack<Msg>(kit, [
+            zrowui_fluidkit.input_field<Msg>(kit, plain_field(kit, "fields-size-$name", name, f.query, "Search recordings"), .Some(.Search), .Fields(.Query)),
+            zrowui_fluidkit.number_field_bounded<Msg>(kit, "fields-size-number-$name", zrowui_fluidkit.InputProps.new("n", "", "Width"), f.width, 0, 1200, fields_width),
+        ]))
+    }
+    columns(k, 220.0f32, move cells)
+}
+
+pub fn fields_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let f = s.fields
+    stack([
+        bare_section(k, "Workspace profile", "Labels, help, limits and errors stay next to the field they belong to.", fields_profile(k, f)),
+        section(k, "Kinds", "Text, icons, floating labels and files.", fields_kinds(k, f)),
+        section(k, "States", "An error names the problem below the field.", fields_states(k, f)),
+        section(k, "Numbers", "Hold a button to repeat, or drag the Width label. Shift takes ten steps, Option a tenth.", fields_numbers(k, f)),
+        section(k, "Copy", "Click anywhere on the value to copy it.", fields_copies(k, f)),
+        section(k, "Choice cards", "", fields_choices(k, f)),
+        section(k, "Side by side", "The label moves above the field when there is no room.", fields_layouts(k, f)),
+        section(k, "Sizes", "", fields_sizes(k, f)),
+    ])
+}
+
+fn settings_switch(k: zrowui_fluidkit.Kit, id: str, label: str, on: bool, which: FieldsToggle) -> zrowui_ui.View<Msg> {
+    zrowui_fluidkit.switch<Msg>(k, zrowui_fluidkit.SwitchProps.new(label, on).with_id(id).with_hide_label(true), .Fields(.Toggle(which)))
+}
+
+pub fn settings_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let f = s.fields
+    let narrow = zrowui_ui.Style.new().width(160.0f32 * k.scale)
+    let font = zrowui_fluidkit.number_field_bounded<Msg>(k, "fields-font", zrowui_fluidkit.InputProps.new("font", "", "Font size"), f.font, 10, 24, fields_font).merge_style(narrow)
+    let spacing = zrowui_fluidkit.decimal_number_field<Msg>(k, "fields-spacing", zrowui_fluidkit.InputProps.new("spacing", "", "Line spacing"),
+        f.spacing, 1.0f64, 2.5f64, fields_spacing).merge_style(narrow)
+    let size = f.font.value.to_f32() * k.scale
+    let preview = zrowui_ui.text<Msg>("The ferry leaves at sunrise.\nThe harbour is still quiet.", zrowui_fluidkit.text_style(k, .Body, k.theme.foreground)
+        .font_size(size).line_height(size * f.spacing.value.to_f32()).flex_shrink(1.0f32))
+    let options: Vec<zrowui_fluidkit.MenuItem> = [zrowui_fluidkit.MenuItem.new(name, name).with_checked(name == f.language) for name in ["English", "Deutsch", "Íslenska", "Norsk"]]
+    let language = zrowui_fluidkit.select<Msg>(k, zrowui_fluidkit.MenuProps.new("fields-language", "Language", move options, f.menu).with_width(160.0f32), fields_language)
+    let panel = zrowui_fluidkit.settings_group<Msg>(k, "Editor", "Set the text for this device.", [
+        zrowui_fluidkit.settings_row<Msg>(k, "Font size", "10 to 24 points", false, move font),
+        zrowui_fluidkit.settings_row<Msg>(k, "Line spacing", "Steps of 0.25", false, move spacing),
+        zrowui_fluidkit.settings_row<Msg>(k, "Language", "Menus and dates", false, move language),
+        zrowui_fluidkit.settings_row<Msg>(k, "Preview", "", true, move preview),
+    ])
+    let alerts = zrowui_fluidkit.settings_group<Msg>(k, "Notifications", "", [
+        zrowui_fluidkit.settings_row<Msg>(k, "Weekly digest", "A summary every Monday morning", false, settings_switch(k, "fields-digest", "Weekly digest", f.digest, .Digest)),
+        zrowui_fluidkit.settings_row<Msg>(k, "Mentions", "When someone writes your name", false, settings_switch(k, "fields-mentions", "Mentions", f.mentions, .Mentions)),
+        zrowui_fluidkit.settings_row<Msg>(k, "Sounds", "Play a sound with each notification", true, settings_switch(k, "fields-sounds", "Sounds", f.sounds, .Sounds)),
+    ])
+    let reset = zrowui_fluidkit.settings_group<Msg>(k, "Reset", "", [
+        zrowui_fluidkit.settings_row<Msg>(k, "Editor defaults", "Bring back 14 points, spacing 1.5 and English", true,
+            zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new("Reset").with_variant(.Destructive), .Fields(.Reset)).with_test_id("fields-reset")),
+    ])
+    stack([move panel, move alerts, move reset])
+}
+
+test "holding a stepper repeats only while the host ticks" {
+    let s = FieldsState.new()
+    let ev = zrowui_ui.UiEvent.empty()
+    assert !fields_wants_tick(s)
+    update_fields(mut s, .Width(.Hold(true)), ev)
+    assert s.width.value == 330 && fields_wants_tick(s)
+    assert !fields_tick(mut s, 0u64) && fields_tick(mut s, 400u64)
+    assert s.width.value == 340
+    update_fields(mut s, .Width(.Release), ev)
+    assert !fields_wants_tick(s)
+}
+
+test "a picked language shows in the open list before the list closes" {
+    let s = FieldsState.new()
+    let ev = zrowui_ui.UiEvent.empty()
+    update_fields(mut s, .Language(.Open(.First)), ev)
+    update_fields(mut s, .Language(.Pick("Norsk")), ev)
+    assert s.language == "Norsk" && s.menu.open
+    assert !fields_tick(mut s, 1000u64) && !fields_tick(mut s, 1299u64) && s.menu.open
+    assert fields_tick(mut s, 1300u64) && !s.menu.open && !fields_wants_tick(s)
+}

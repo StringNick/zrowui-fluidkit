@@ -1,0 +1,45 @@
+namespace fluid_bench
+
+fn initial(n: u64) -> fluid_gallery.State {
+    let s = fluid_gallery.State.new()
+    s.dark = n == 1u64
+    s.page = .Hover
+    s
+}
+
+fn choices(n: u64) -> fluid_gallery.State {
+    let s = initial(n)
+    s.page = .Choices
+    s
+}
+
+fn overview(n: u64) -> fluid_gallery.State {
+    let s = initial(n)
+    s.page = .Overview
+    s
+}
+
+fn sync(mut session: zrowui_ui.AppSession<fluid_gallery.Msg>, mut s: fluid_gallery.State) -> bool { false }
+
+pub fn main() -> u8 {
+    provide { zrowui_ui.Headless, zrowui_measure.ProcessCountersC, std.sys.Host } {
+        let bench = zrowui_measure.Bench.start("fluidkit")
+        bench.run_with<fluid_gallery.State, fluid_gallery.Msg>(
+            zrowui_measure.Subject.new("gallery", initial).window(1200u32, 820u32), fluid_gallery.gallery, fluid_gallery.update, sync, [
+                zrowui_measure.Scenario.new("glide", [.Hover("motion-folder-0"), .Hover("motion-folder-3"), .Rest]),
+                zrowui_measure.Scenario.new("pick", [.Click("motion-folder-2"), .Rest]),
+                zrowui_measure.Scenario.new("theme", [.Click("theme"), .Rest]),
+            ])
+        bench.run_with<fluid_gallery.State, fluid_gallery.Msg>(
+            zrowui_measure.Subject.new("choices", choices).window(1200u32, 820u32), fluid_gallery.gallery, fluid_gallery.update, sync, [
+                zrowui_measure.Scenario.new("select-all", [.Click("choices-all"), .Rest]),
+                zrowui_measure.Scenario.new("density", [.Click("density"), .Rest]),
+            ])
+        bench.run_with<fluid_gallery.State, fluid_gallery.Msg>(
+            zrowui_measure.Subject.new("overview", overview).window(1200u32, 820u32), fluid_gallery.gallery, fluid_gallery.update, sync, [
+                zrowui_measure.Scenario.new("glide", [.Hover("overview-file-0"), .Hover("overview-file-3"), .Rest]),
+                zrowui_measure.Scenario.new("nav", [.Hover("nav-Page.Hover"), .Hover("nav-Page.Reveal"), .Rest]),
+            ])
+        bench.finish()
+    }
+}

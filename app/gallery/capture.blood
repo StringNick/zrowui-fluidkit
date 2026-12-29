@@ -1,0 +1,135 @@
+namespace fluid_app
+
+struct Cue {
+    frame: u32
+    id: str
+    click: bool
+}
+
+fn cue(frame: u32, id: str) -> Cue { Cue { frame: frame, id: id.clone(), click: true } }
+fn hover(frame: u32, id: str) -> Cue { Cue { frame: frame, id: id.clone(), click: false } }
+
+fn drain(mut t: zrowui_ui.UiDriver<fluid_gallery.Msg>, mut state: fluid_gallery.State) needs { zrowui_ui.Headless, std.sys.Host } {
+    if hear(mut t.sess, mut state) { mount_gallery(mut t.sess, mut state) }
+}
+
+fn film(path: str, page: fluid_gallery.Page, dark: bool, reduced: bool, cues: Vec<Cue>) -> bool needs { zrowui_ui.Headless, std.sys.Host } {
+    let w = 640u32
+    // Tall enough for the controls a script presses to stand in view.
+    let h = 1100u32
+    let cfg = zrowui_ui.AppConfig.default_with("Fluid", w, h).with_ui_font_in("Inter", ["fonts/inter"])
+    let session = zrowui_ui.AppSession.new<fluid_gallery.Msg>(cfg) catch { _ => return false }
+    let t = zrowui_ui.UiDriver.new<fluid_gallery.Msg>(move session)
+    defer t.close()
+    t.sess.set_time_ms(0u64)
+    let s = fluid_gallery.State.new()
+    s.page = page
+    s.dark = dark
+    s.reduced = reduced
+    if !render(mut t.sess, mut s) { return false }
+    let gif = zrowui_ai_harness.GifAnimWriter.new(w, h, 0u32)
+    let samples: Vec<zrowui_ai_harness.FilmFrame> = []
+    let changed = 0u32
+    let previous: Vec<u8> = []
+    for i in 0u32..48u32 {
+        for c in cues {
+            if i != c.frame { continue }
+            if c.click { t.click(c.id) catch { e => { std.sys.Stdio.eprintln("$page target ${c.id}: $e"); return false } } }
+            else { t.hover(c.id) catch { e => { std.sys.Stdio.eprintln("$page target ${c.id}: $e"); return false } } }
+            drain(mut t, mut s)
+        }
+        t.sess.advance_time_ms(40u64)
+        if fluid_gallery.gallery_tick(mut s, i.to_u64() * 40u64) { mount_gallery(mut t.sess, mut s) }
+        let _ = t.sess.step_frame() catch { _ => return false }
+        if !previous.is_empty() && previous != t.sess.last_rgba { changed += 1u32 }
+        previous = t.sess.last_rgba.clone()
+        gif.push_rgba(previous.view_of(), if i == 47u32 { 36u32 } else { 4u32 })
+        let sample = if page == .Dialogs { (i >= 5u32 && i <= 10u32) || (i >= 30u32 && i <= 35u32) } else { i % 4u32 == 0u32 }
+        if sample {
+            samples.push(zrowui_ai_harness.FilmFrame { index: i, t_ms: i.to_u64() * 40u64, w: w, h: h, rgba: previous.clone() })
+        }
+        drain(mut t, mut s)
+    }
+    let ok = match page {
+        .Hover => s.motion.folder == 3u32 && s.motion.format == 2u32,
+        .Motion => !s.motion.right && s.motion.detail,
+        .Dialogs => s.layers.panel == .Closed,
+        .Reveal => s.motion.replay == 1u32 && !s.motion.loading,
+        .Cards => s.actions.pinned && s.actions.shortlist && s.actions.published,
+        .Choices => s.choices.channels[2] && !s.choices.sound.checked,
+        .Chat => s.chat.messages.len() == 4u64 && s.chat.queued.len() == 1u64,
+        .Board => s.workspace.board.column_of("workspace-task-0") == .Some(1u64),
+        .Colors => s.dates.color.color() == s.dates.color.swatches[6].color,
+        .Calendar => s.dates.grid.selected == zrowui_fluidkit.Date.new(2027u32, 1u32, 12u32),
+        _ => true,
+    }
+    std.sys.Stdio.eprintln("$path: $changed changed frames, final state $ok")
+    if !ok || changed < 2u32 { return false }
+    let sheet = zrowui_ai_harness.build_filmstrip_png(samples.view_of(), 4u32, w / 2u32, h / 2u32) catch { _ => return false }
+    std.sys.Fs.write("$path.png", sheet) catch { _ => return false }
+    std.sys.Fs.write("$path.gif", gif.finish()) catch { _ => return false }
+    true
+}
+
+fn capture_motion(dir: str, dark: bool) -> u8 needs { zrowui_ui.Headless, std.sys.Host } {
+    std.sys.Fs.make_dir_all(dir) catch { _ => return 1u8 }
+    let travel: Vec<Cue> = [cue(3u32, "motion-travel"), cue(14u32, "motion-detail"), cue(23u32, "motion-travel"), cue(35u32, "motion-detail")]
+    if !film("$dir/springs", .Motion, dark, false, travel) { return 2u8 }
+    if !film("$dir/reduced", .Motion, dark, true, travel) { return 3u8 }
+    if !film("$dir/hover", .Hover, dark, false, [
+        hover(2u32, "motion-folder-0"), hover(7u32, "motion-folder-1"), hover(10u32, "motion-folder-2"),
+        hover(15u32, "motion-folder-3"), cue(19u32, "motion-folder-3"), hover(27u32, "motion-format-0"),
+        hover(31u32, "motion-format-1"), hover(35u32, "motion-format-2"), cue(39u32, "motion-format-2"),
+    ]) { return 4u8 }
+    if !film("$dir/dialog", .Dialogs, dark, false, [cue(6u32, "layers-archive"), cue(31u32, "layers-cancel")]) { return 5u8 }
+    if !film("$dir/reveal", .Reveal, dark, false, [cue(6u32, "motion-replay"), cue(28u32, "motion-load")]) { return 6u8 }
+    if !film("$dir/cards", .Cards, dark, false, [cue(4u32, "actions-card"), cue(16u32, "actions-shortlist"), cue(32u32, "cards-share")]) { return 7u8 }
+    if !film("$dir/choices", .Choices, dark, false, [cue(4u32, "choices-all"), cue(22u32, "choices-sound")]) { return 8u8 }
+    if !film("$dir/board", .Board, dark, false, [cue(10u32, "workspace-task-0-right")]) { return 9u8 }
+    if !film("$dir/chat", .Chat, dark, false, [hover(5u32, "chat-queue-card-0"), cue(18u32, "chat-queue-send-next")]) { return 10u8 }
+    if !film("$dir/colors", .Colors, dark, false, [cue(5u32, "dates-color-swatch-3"), cue(21u32, "dates-color-reset"), cue(34u32, "dates-color-swatch-6")]) { return 11u8 }
+    if !film("$dir/calendar", .Calendar, dark, false, [cue(5u32, "dates-grid-next"), cue(25u32, "dates-grid-day-12")]) { return 12u8 }
+    0u8
+}
+
+/// Every page, then one round through the controls.
+fn capture(move cfg: zrowui_ui.AppConfig, a: LookArgs) -> u8 needs { zrowui_ui.Headless, std.sys.Host } {
+    let session = zrowui_ui.AppSession.new<fluid_gallery.Msg>(cfg) catch { _ => { std.sys.Stdio.eprintln("Session failed"); return 2u8 } }
+    defer session.close()
+    session.set_time_ms(0u64)
+    let state = a.state()
+    if !a.dir.is_empty() { std.sys.Fs.make_dir_all(a.dir) catch { _ => return 3u8 } }
+    for page in fluid_gallery.pages() {
+        if !a.only.is_empty() && "$page" != "Page.${a.only}" { continue }
+        state.go(page)
+        if !render(mut session, mut state) { std.sys.Stdio.eprintln("Render failed: $page"); return 4u8 }
+        for id in a.presses { if !press(mut session, mut state, id) { return 15u8 } }
+        if !a.dir.is_empty() { session.save_png("${a.dir}/$page.png") catch { _ => { std.sys.Stdio.eprintln("Capture failed"); return 5u8 } } }
+        let cut = session.cut_texts()
+        if !cut.is_empty() { std.sys.Stdio.eprintln("$page cut: $cut") }
+    }
+    if !a.only.is_empty() { return 0u8 }
+    state.go(.Hover)
+    if !render(mut session, mut state) { return 6u8 }
+    if !press(mut session, mut state, "motion-folder-2") || state.motion.folder != 2u32 {
+        std.sys.Stdio.eprintln("Folder press picked ${state.motion.folder} instead of 2")
+        return 10u8
+    }
+    if a.w < 840u32 && !press(mut session, mut state, "browse") { return 11u8 }
+    if !press(mut session, mut state, "nav-Page.Choices") || state.page != .Choices {
+        std.sys.Stdio.eprintln("Navigation picked ${state.page} instead of Choices")
+        return 12u8
+    }
+    let before = session.last_rgba.clone()
+    if !press(mut session, mut state, "theme") || state.dark == a.dark || session.last_rgba == before {
+        std.sys.Stdio.eprintln("Theme button did not repaint")
+        return 7u8
+    }
+    if !press(mut session, mut state, "density") || state.compact == a.compact { return 8u8 }
+    if !press(mut session, mut state, "choices-all") || !state.choices.channels[2] { return 9u8 }
+    state.go(.Dialogs)
+    if !render(mut session, mut state) || !press(mut session, mut state, "layers-archive") || state.layers.panel != .Archive { return 13u8 }
+    if !press(mut session, mut state, "layers-cancel") || state.layers.panel != .Closed { return 14u8 }
+    std.sys.Stdio.eprintln("Gallery rendered ${fluid_gallery.pages().len()} pages and handled theme, density and selection")
+    0u8
+}

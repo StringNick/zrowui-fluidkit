@@ -1,0 +1,202 @@
+namespace zrowui_fluidkit
+
+/// The reader counts as being at the end within this distance of it.
+pub const END_THRESHOLD: f32 = 24.0f32
+
+/// Whether the reader is at the end. The area itself holds to the end; this is for the jump button and for the owner's unread mark.
+@derive(Copy, Eq, Show)
+pub struct MessageScroll {
+    pub at_end: bool
+    jumps: u32
+    end_y: f64
+}
+
+@derive(Copy, Eq, Show)
+pub enum MessageScrollMsg { Scrolled, ToEnd }
+
+pub fn MessageScroll.new() -> MessageScroll { MessageScroll { at_end: true, jumps: 0u32, end_y: 0.0f64 } }
+
+pub fn MessageScroll.update(mut s: MessageScroll, msg: MessageScrollMsg, ev: zrowui_ui.UiEvent) {
+    match msg {
+        .Scrolled => {
+            s.at_end = ev.max_y - ev.scroll_y <= END_THRESHOLD
+            s.end_y = ev.max_y.to_f64()
+        }
+        // The area takes an offset when it changes, so every jump asks for one of its own past the end.
+        .ToEnd => { s.at_end = true; s.jumps += 1u32 }
+    }
+}
+
+/// Give it a height, or `flex_grow` through `merge_style` in a column that has one.
+pub fn conversation<Msg: std.Clone>(
+    k: Kit, id: str, s: MessageScroll, move messages: Vec<zrowui_ui.View<Msg>>, send: fn(MessageScrollMsg) -> Msg,
+) -> zrowui_ui.View<Msg> {
+    let compact = k.size.variant == .Compact
+    let style = zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(0.0f32).width_pct(100.0f32)
+        .gap(half((if compact { 6.0f32 } else { 8.0f32 }) * k.scale)).padding_xy(half(4.0f32 * k.scale), half(12.0f32 * k.scale))
+    let area = scroll_area<Msg>(k, ScrollAreaProps { fades: true, fade_reach: 24.0f32 * k.scale, follow_end: true }, style, move messages)
+        .with_test_id(id).with_role("log").with_ax_label("Conversation").on_scroll(send(.Scrolled))
+    if s.jumps > 0u32 { area = area.with_scroll_offset(0.0f64, s.end_y + 1000.0f64 + s.jumps.to_f64()) }
+    let kids: Vec<zrowui_ui.View<Msg>> = [move area]
+    if !s.at_end {
+        let edge = k.size.control
+        let look = zrowui_ui.Style.new().position(.Absolute).bottom(half(12.0f32 * k.scale)).left_pct(50.0f32).margin_left(-edge * 0.5f32)
+            .size(edge, edge).border_radius(edge * 0.5f32).align_items(.Center).justify_content(.Center).cursor(.Pointer)
+            .background_color(k.above(1u32).surface()).border(1.0f32, k.theme.border).z_index(1i32)
+        let shade = shadow_recipes(k.theme, 2u32)
+        kids.push(zrowui_ui.View.new<Msg>(.Button).with_style(look).with_shadows(shade.view_of()).with_key("jump").with_test_id("$id-jump")
+            .with_ax_label("Scroll to latest").child(icon<Msg>(.ArrowDown, k.size.icon, k.theme.foreground)).on_click(send(.ToEnd))
+            .when(.Hovered, zrowui_ui.Style.new().background_color(over(k.above(1u32).surface(), k.theme.active)))
+            .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 1.0f32, k.theme.focus))
+            .with_transition(spring(.Moderate)).with_enter(zrowui_engine.EnterMotion.fade().from_scale(0.9f32).from_offset(0.0f32, 4.0f32))
+            .with_exit(exit_for(.Moderate).to_scale(0.9f32)))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().width_pct(100.0f32).min_width(0.0f32).min_height(0.0f32), move kids)
+}
+
+/// A scroller without the jump button.
+pub fn message_scroller<Msg>(k: Kit, height: f32, move messages: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    let style = zrowui_ui.Style.new().height(height).width_pct(100.0f32).gap(half(8.0f32 * k.scale)).padding_xy(half(4.0f32 * k.scale), half(12.0f32 * k.scale))
+    scroll_area<Msg>(k, ScrollAreaProps { fades: true, fade_reach: 24.0f32 * k.scale, follow_end: true }, style, move messages)
+        .with_role("log").with_ax_label("Conversation")
+}
+
+/// What the button of the message field does now.
+@derive(Copy, Eq, Show)
+pub enum ComposerAction { Send, Queue, Stop }
+
+pub struct ComposerProps {
+    pub id: str
+    pub draft: str
+    pub placeholder: str
+    pub files: Vec<ChatMessageFile>
+    /// A reply is on its way: text goes to the queue, and with no text the button stops the reply.
+    pub streaming: bool
+    pub disabled: bool
+    /// Something is dragged over the window that can be dropped here.
+    pub drop_active: bool
+    pub max_lines: u32
+    /// Keep the remove buttons of the files in sight: there is no hover on touch.
+    pub touch: bool
+}
+
+pub fn ComposerProps.new(id: str, draft: str) -> ComposerProps {
+    ComposerProps { id: id.clone(), draft: draft.clone(), placeholder: "Write a message", files: [], streaming: false, disabled: false,
+        drop_active: false, max_lines: 8u32, touch: false }
+}
+pub fn ComposerProps.with_placeholder(move p: ComposerProps, hint: str) -> ComposerProps { p.placeholder = hint.clone(); p }
+pub fn ComposerProps.with_files(move p: ComposerProps, move files: Vec<ChatMessageFile>) -> ComposerProps { p.files = move files; p }
+pub fn ComposerProps.with_streaming(move p: ComposerProps, on: bool) -> ComposerProps { p.streaming = on; p }
+pub fn ComposerProps.with_disabled(move p: ComposerProps, on: bool) -> ComposerProps { p.disabled = on; p }
+pub fn ComposerProps.with_drop_active(move p: ComposerProps, on: bool) -> ComposerProps { p.drop_active = on; p }
+pub fn ComposerProps.with_max_lines(move p: ComposerProps, lines: u32) -> ComposerProps { p.max_lines = lines; p }
+pub fn ComposerProps.with_touch(move p: ComposerProps, on: bool) -> ComposerProps { p.touch = on; p }
+
+pub fn ComposerProps.has_content(p: ComposerProps) -> bool { !p.files.is_empty() || !p.draft.trim().is_empty() }
+pub fn ComposerProps.action(p: ComposerProps) -> ComposerAction {
+    if !p.streaming { .Send } else if p.has_content() { .Queue } else { .Stop }
+}
+
+fn composer_submit<Msg: std.Clone>(k: Kit, p: ComposerProps, send: Msg, stop: Msg) -> zrowui_ui.View<Msg> {
+    let action = p.action()
+    let enabled = !p.disabled && (action == .Stop || p.has_content())
+    let compact = k.size.variant == .Compact
+    let edge = k.size.segment_item
+    let label = match action { .Send => "Send message", .Queue => "Queue message", .Stop => "Stop" }
+    let ink = k.theme.accent_text
+    let glyph = if action == .Stop {
+        zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().size(half(10.0f32 * k.scale), half(10.0f32 * k.scale))
+            .border_radius(std.f32.min(k.shape.item, 2.5f32 * k.scale)).background_color(ink), [])
+    } else { icon<Msg>(.ArrowUp, half((if compact { 15.0f32 } else { 18.0f32 }) * k.scale), ink) }
+    let style = zrowui_ui.Style.new().size(edge, edge).border_radius(std.f32.min(composer_inner(k), edge * 0.5f32)).align_items(.Center).justify_content(.Center)
+        .flex_shrink(0.0f32).background_color(k.theme.accent).opacity(if enabled { 1.0f32 } else { 0.5f32 })
+    let key = if action == .Stop { "stop" } else { "send" }
+    let v = zrowui_ui.View.new<Msg>(.Button).with_style(style).with_ax_label(label).with_test_id("${p.id}-send").child(icon_swap<Msg>(.Fast, key, move glyph))
+        .with_transition(tween(.Fast))
+    if !enabled { return v.with_disabled(true).with_focusable(false) }
+    v.merge_style(zrowui_ui.Style.new().cursor(.Pointer).hover_bg(k.theme.accent_hover)).tooltip(label, zrowui_ui.AnchoredPlacement.above())
+        .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 2.0f32, k.theme.focus)).on_click(if action == .Stop { stop.clone() } else { send.clone() })
+}
+
+fn composer_pad(k: Kit) -> f32 { half((if k.size.variant == .Compact { 6.0f32 } else { 8.0f32 }) * k.scale) }
+fn composer_inner(k: Kit) -> f32 { nested_radius(k.shape.container, composer_pad(k), 1.0f32) }
+
+/// Text, files and buttons on one surface. Enter sends, Shift+Enter adds a line. `leading` and `trailing` stand on the lower row, `trailing` beside the send button.
+pub fn message_input<Msg: std.Clone>(
+    k: Kit, p: ComposerProps, move change: Msg, send: Msg, stop: Msg, remove_file: Option<fn(u64) -> Msg>,
+    move leading: Vec<zrowui_ui.View<Msg>>, move trailing: Vec<zrowui_ui.View<Msg>>,
+) -> zrowui_ui.View<Msg> {
+    let raised = k.above(1u32)
+    let pad = composer_pad(k)
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    if !p.files.is_empty() {
+        let tiles: Vec<zrowui_ui.View<Msg>> = []
+        for i in 0u64..p.files.len() {
+            let tile = FileThumbnailProps.new(p.files[i]).with_size(if k.size.variant == .Compact { 64.0f32 } else { 80.0f32 }).with_radius(composer_inner(k))
+                .with_test_id("${p.id}-file-$i").with_remove_shown(p.touch)
+            let drop: Option<Msg> = if remove_file is .Some(f) { .Some(f(i)) } else { .None }
+            tiles.push(file_thumbnail<Msg>(raised, tile, drop).with_key(file_key(p.files[i])).with_transition(spring(.Moderate))
+                .with_enter(zrowui_engine.EnterMotion.fade().from_scale(0.9f32)).with_exit(exit_for(.Moderate).to_scale(0.9f32)))
+        }
+        kids.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(half(8.0f32 * k.scale)).flex_wrap(.Wrap).clip(true), move tiles).with_key("files")
+            .with_collapsible_motion(spring(.Moderate)))
+    }
+    let line = k.size.pair(.Subtitle).line_height
+    let face = text_style(k, .Subtitle, k.theme.foreground).font_weight(400u16).padding(pad).min_width(0.0f32).min_height(line + pad * 2.0f32)
+    let field = zrowui_ui.text_field<Msg>("${p.id}-editor", p.draft, p.placeholder, face).with_ax_label("Message").with_key("field")
+        .placeholder_color(k.theme.muted_foreground).selection_color(k.theme.selection).caret_color(k.theme.foreground)
+        .multiline(std.num.max(1u32, p.max_lines).to_f32() * line + pad * 2.0f32, .Submits)
+    if p.disabled { field = field.with_disabled(true).with_focusable(false) }
+    else {
+        field = field.on_change(move change)
+        // Enter in an empty field does nothing; stopping takes the button or Escape.
+        if p.has_content() { field = field.on_submit(send.clone()) }
+        if p.streaming { field = field.on_key("Escape", stop.clone()) }
+    }
+    kids.push(move field)
+    let bar = move leading
+    bar.push(zrowui_ui.spacer<Msg>(1.0f32))
+    for v in move trailing { bar.push(move v) }
+    bar.push(composer_submit<Msg>(k, p, send, stop))
+    kids.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(half(4.0f32 * k.scale)).min_width(0.0f32), move bar).with_key("bar"))
+    let edge = if p.drop_active { k.theme.accent } else { k.theme.border }
+    let shade = shadow_recipes(k.theme, 2u32)
+    let v = zrowui_ui.col<Msg>(zrowui_ui.Style.new().width_pct(100.0f32).min_width(0.0f32).flex_shrink(0.0f32).gap(half(4.0f32 * k.scale)).padding(pad - 1.0f32)
+        .border_radius(k.shape.container).background_color(raised.surface()).border(1.0f32, edge), move kids)
+        .with_shadows(shade.view_of()).with_test_id(p.id).with_transition(tween(.Fast))
+    if p.disabled { return v.merge_style(zrowui_ui.Style.new().opacity(0.5f32)) }
+    if p.drop_active { return v }
+    v.when(.Hovered, zrowui_ui.Style.new().border_color(alpha_f(k.theme.foreground, 0.2f32)))
+        .when(.FocusWithin, zrowui_ui.Style.new().border_color(alpha_f(k.theme.foreground, 0.3f32)))
+}
+
+pub fn input_message<Msg: std.Clone>(k: Kit, id: str, draft: str, move change: Msg, send: Msg) -> zrowui_ui.View<Msg> {
+    composer<Msg>(k, id, draft, false, move change, send)
+}
+
+/// The short form: a field and its button. `has_attachment` allows sending without text.
+pub fn composer<Msg: std.Clone>(k: Kit, id: str, draft: str, has_attachment: bool, move change: Msg, send: Msg) -> zrowui_ui.View<Msg> {
+    let p = ComposerProps.new(id, draft)
+    if has_attachment {
+        p.files.push(ChatMessageFile.new("attachment", "Attachment", ""))
+    }
+    message_input<Msg>(k, p, move change, send.clone(), send, .None, [], [])
+}
+
+/// 6 pt dots in 18 pt targets; the current one is a pill.
+pub fn carousel_dots<Msg>(k: Kit, count: u64, active: u64, send: fn(u64) -> Msg) -> zrowui_ui.View<Msg> {
+    let dots: Vec<zrowui_ui.View<Msg>> = []
+    let edge = half(6.0f32 * k.scale)
+    for i in 0u64..count {
+        let on = active == i
+        let ink = alpha_f(k.theme.foreground, if on { 0.55f32 } else { 0.2f32 })
+        let dot = zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().size(if on { edge * 4.0f32 } else { edge }, edge)
+            .border_radius(std.f32.min(k.shape.item, edge * 0.5f32)).background_color(ink), [])
+            .when_group("dot", .Hovered, zrowui_ui.Style.new().background_color(alpha_f(k.theme.foreground, if on { 0.55f32 } else { 0.35f32 })))
+            .with_transition(spring(.Moderate))
+        dots.push(zrowui_ui.col<Msg>(zrowui_ui.Style.new().padding(edge).cursor(.Pointer).border_radius(edge * 1.5f32), [move dot]).group("dot").on_click(send(i))
+            .with_role("tab").with_test_id("question-dot-$i").with_state(.Selected, on).with_ax_label("Go to ${i + 1u64} of $count")
+            .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus)))
+    }
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).flex_shrink(0.0f32), move dots).with_role("tablist").roving(.Horizontal)
+}

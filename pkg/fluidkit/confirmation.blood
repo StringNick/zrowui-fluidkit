@@ -1,0 +1,29 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum ConfirmationState { Requested, Approved, Denied }
+
+/// The two buttons, then the answer in the same slot and at the same height.
+pub fn confirmation<Msg: std.Clone>(k: Kit, id: str, state: ConfirmationState, approve: Msg, deny: Msg) -> zrowui_ui.View<Msg> {
+    let small = k.with_size(.Compact)
+    if state == .Requested {
+        return zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(half(8.0f32 * k.scale)), [
+            button<Msg>(small, ButtonProps.new("Approve"), approve).with_test_id("$id-approve"),
+            button<Msg>(small, ButtonProps.new("Deny").with_variant(.Ghost).with_ink(k.theme.foreground), deny).with_test_id("$id-deny"),
+        ])
+    }
+    let yes = state == .Approved
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(small.size.control).gap(half(6.0f32 * k.scale)).align_items(.Center).align_self(.Start), [
+        icon<Msg>(if yes { .Check } else { .X }, small.size.icon, k.theme.foreground),
+        text<Msg>(small, if yes { "Approved" } else { "Denied" }, .Body, k.theme.foreground),
+    ]).with_key("answer").with_ax_role(zrowui_core_ax.ROLE_STATUS.to_u16()).with_test_id("$id-answer").with_transition(spring(.Fast))
+        .with_enter(zrowui_engine.EnterMotion.fade().from_scale(0.96f32))
+}
+
+/// A banner that asks before something runs and then keeps the answer. Its height never changes.
+pub fn confirmation_banner<Msg: std.Clone>(k: Kit, id: str, name: IconName, title: str, description: str, state: ConfirmationState, approve: Msg, deny: Msg) -> zrowui_ui.View<Msg> {
+    let lines: Vec<zrowui_ui.View<Msg>> = [banner_title<Msg>(k, title)]
+    if !description.is_empty() { lines.push(banner_text<Msg>(k, description)) }
+    lines.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().margin_tblr(half(8.0f32 * k.scale), 0.0f32, 0.0f32, 0.0f32), [confirmation<Msg>(k, id, state, approve, deny)]))
+    banner_frame<Msg>(k, BannerProps.new(.Neutral, title).with_icon(name), move lines, .None).with_role("group").with_test_id(id)
+}

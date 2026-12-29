@@ -1,0 +1,16 @@
+namespace zrowui_fluidkit
+
+test "Notes preserve fenced tasks and passive table columns" {
+    let p = parse_notes("- [x] Done\n```\n- [ ] Todo\n```\n|A|B|\n|---|---:|\n|x|2|")
+    assert p.blocks[0].checked == .Some(true)
+    assert p.blocks[1].content == "- [ ] Todo"
+    assert p.blocks[2].align[1] == .Right
+    assert p.blocks[2].rows[1][1] == "2"
+}
+
+test "Kit zoom and elevation stay independent" {
+    let k = Kit.dark().with_size(.Compact).with_scale(2.0f32).above(10u32)
+    assert k.surface() == k.theme.surface8
+    assert k.size.control == 56.0f32
+    assert text_style(k, .Title, k.theme.foreground).get_font_weight() == .Some(550u16)
+}

@@ -1,0 +1,93 @@
+namespace zrowui_fluidkit
+
+/// The id is both the stable row key and its test id. Radio and segment messages
+/// should select this item, not toggle it, since focus can also request selection.
+pub struct ChoiceItem<Msg> {
+    pub id: str
+    pub label: str
+    pub selected: bool
+    pub disabled: bool
+    pub glyph: Option<IconName>
+    pub msg: Msg
+}
+
+pub fn ChoiceItem.new<Msg>(id: str, label: str, selected: bool, move msg: Msg) -> ChoiceItem<Msg> {
+    ChoiceItem { id: id.clone(), label: label.clone(), selected: selected, disabled: false, glyph: .None, msg: move msg }
+}
+
+pub fn ChoiceItem.with_icon<Msg>(move item: ChoiceItem<Msg>, glyph: IconName) -> ChoiceItem<Msg> {
+    item.glyph = .Some(glyph)
+    item
+}
+
+pub fn ChoiceItem.with_disabled<Msg>(move item: ChoiceItem<Msg>, disabled: bool) -> ChoiceItem<Msg> {
+    item.disabled = disabled
+    item
+}
+
+pub struct ChoiceGroupProps<Msg> {
+    pub id: str
+    pub label: str
+    pub stretch: bool
+    pub active_label: bool
+    pub hot: str
+    pub hover: Option<Msg>
+}
+
+pub fn ChoiceGroupProps.new<Msg>(id: str, label: str) -> ChoiceGroupProps<Msg> {
+    ChoiceGroupProps { id: id.clone(), label: label.clone(), stretch: false, active_label: false, hot: "", hover: .None }
+}
+
+pub fn ChoiceGroupProps.with_hover<Msg>(move p: ChoiceGroupProps<Msg>, hot: str, move msg: Msg) -> ChoiceGroupProps<Msg> {
+    p.hot = hot.clone()
+    p.hover = .Some(move msg)
+    p
+}
+
+/// Ignore the old row's leave if the next row already owns the highlight.
+pub fn choice_hover(mut hot: str, ev: zrowui_ui.UiEvent) {
+    if ev.kind is .Hover { hot = ev.target_id.clone() }
+    if ev.kind is .HoverEnd && hot == ev.target_id { hot = "" }
+}
+
+fn choice_layer<Msg: std.Clone>(id: str, radius: f32, color: zrowui_core_tree.Color, tier: SpringTier) -> zrowui_ui.View<Msg> {
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).inset(0.0f32)
+        .border_radius(radius).background_color(color).pointer_events(.None), [])
+        .with_key(id).with_layout_id_transition(id, spring(tier))
+}
+
+fn choice_hover_layer<Msg: std.Clone>(k: Kit, p: ChoiceGroupProps<Msg>, item: ChoiceItem<Msg>, mut children: Vec<zrowui_ui.View<Msg>>) {
+    if !item.disabled && !item.selected && p.hot == item.id {
+        children.push(choice_layer<Msg>("${p.id}-hover", k.shape.bg, k.theme.hover, .Fast))
+    }
+}
+
+fn choice_action<Msg: std.Clone>(k: Kit, p: ChoiceGroupProps<Msg>, item: ChoiceItem<Msg>, move row: zrowui_ui.View<Msg>, role: str, automatic: bool) -> zrowui_ui.View<Msg> {
+    let v = row.with_key(item.id).with_test_id(item.id).with_ax_label(item.label)
+        .with_ax_role(zrowui_core_ax.role_id_from_name(role).to_u16()).with_disabled(item.disabled)
+    if item.disabled { return v.merge_style(zrowui_ui.Style.new().opacity(0.5f32)) }
+    if p.hover is .Some(msg) {
+        v = v.on_hover(msg.clone()).on_hover_end(msg.clone())
+    } else if !item.selected {
+        v = v.when(.Hovered, zrowui_ui.Style.new().background_color(k.theme.hover))
+    }
+    if !item.selected { v = v.when(.Pressed, zrowui_ui.Style.new().background_color(k.theme.hover)) }
+    if automatic && !item.selected { v = v.on_focus(item.msg.clone()) }
+    v.on_click(item.msg.clone()).when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 2.0f32, k.theme.focus))
+        .with_transition(spring(.Fast))
+}
+
+fn choice_row<Msg: std.Clone>(k: Kit, p: ChoiceGroupProps<Msg>, item: ChoiceItem<Msg>, radio: bool, move children: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    choice_hover_layer<Msg>(k, p, item, mut children)
+    if radio {
+        children.push(radio_circle<Msg>(k, item.selected))
+    } else {
+        children.push(check_square<Msg>(k, if item.selected { .Checked } else { .Empty }, false))
+    }
+    let ink = if item.selected || item.id == p.hot { k.theme.foreground } else { k.theme.muted_foreground }
+    children.push(weight_label<Msg>(k, item.label, .Body, ink, item.selected))
+    let style = zrowui_ui.Style.new().min_height(k.size.control).padding_xy(k.size.px, k.size.item_py)
+        .align_items(.Center).gap(k.size.gap).border_radius(k.shape.item).cursor(.Pointer)
+    let row = zrowui_ui.row<Msg>(style, move children).group("choice-mark").with_state(.Checked, item.selected)
+    choice_action<Msg>(k, p, item, move row, if radio { "radio" } else { "checkBox" }, radio)
+}

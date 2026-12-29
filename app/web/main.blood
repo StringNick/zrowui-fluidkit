@@ -1,0 +1,202 @@
+// Canonical zrowui_wasm v1 cdylib entrypoints for the Fluid Functionalism gallery in the browser.
+// The views are the ones of `app/gallery` (package `fluid_gallery`), not a copy.
+namespace fluid_web
+
+pub const GAL_KEY: std.hot.BoxKey<zrowui_wasm_runtime.WasmRunnerBox<fluid_gallery.State, fluid_gallery.Msg>> =
+    std.hot.box_key<zrowui_wasm_runtime.WasmRunnerBox<fluid_gallery.State, fluid_gallery.Msg>>()
+
+fn gal_view(mut st: fluid_gallery.State) -> zrowui_ui.View<fluid_gallery.Msg> {
+    fluid_gallery.gallery(mut st, false)
+}
+
+fn gal_settle(mut st: fluid_gallery.State, mut sess: zrowui_ui.AppSession<fluid_gallery.Msg>) -> bool {
+    fluid_gallery.gallery_dress(st, mut sess)
+    let again = false
+    // A part that was to stay as it was is not there. The next build of this frame makes all of them.
+    if sess.reconciler.stats.kept_missing > 0u64 { st.reset_kept(); again = true }
+    // The layout tells how large the rows came out, and what lies under the chosen ones needs it in this very frame.
+    while sess.next_delivery() is .Some(d) {
+        if fluid_gallery.update(mut st, move d.msg, move d.event) { sess.mark_handled() }
+        again = true
+    }
+    again
+}
+
+fn gal_update(mut st: fluid_gallery.State, move msg: fluid_gallery.Msg, move ev: zrowui_ui.UiEvent) {
+    let _ = fluid_gallery.update(mut st, move msg, move ev)
+}
+
+fn with_runner(f: (mut zrowui_wasm_runtime.WasmAppRunner<fluid_gallery.State, fluid_gallery.Msg>) -> i32) -> i32 needs {
+    zrowui_wasm_runtime.WasmSlotC,
+} {
+    let raw = zrowui_wasm_runtime.WasmSlotC.slot_get()
+    if raw == 0u64 { return 0i32 }
+    let .Claimed(ticket) = std.hot.try_box_ticket(raw, GAL_KEY) else {
+        return 0i32
+    }
+    let (lease, box_val) = std.hot.box_open(move ticket)
+    let res = if !box_val.slot.is_empty() { f(mut box_val.slot[0]) } else { 0i32 }
+    std.hot.box_restore(move lease, move box_val)
+    res
+}
+
+/// What became of a copy: 1 when the text is on the clipboard, else 0.
+const CMD_COPIED: i32 = 6i32
+
+@export("zrowui_wasm_init")
+pub fn zrowui_wasm_init(width_pt: f32, height_pt: f32, dpr: f32, dark: i32) -> i32 {
+    provide { zrowui_wasm_runtime.WasmRuntimeC } {
+        let is_dark = dark != 0i32
+        let old = zrowui_wasm_runtime.WasmSlotC.slot_get()
+        if old != 0u64 {
+            zrowui_wasm_runtime.WasmSlotC.slot_set(0u64)
+            if std.hot.try_box_ticket(old, GAL_KEY) is .Claimed(ticket) {
+                let (lease, box_val) = std.hot.box_open(move ticket)
+                box_val.close()
+                std.hot.box_retire(move lease)
+            }
+        }
+        let st = fluid_gallery.State.new()
+        st.dark = is_dark
+        let bg = fluid_gallery.gallery_ground(st)
+        let runner_res: Option<zrowui_wasm_runtime.WasmAppRunner<fluid_gallery.State, fluid_gallery.Msg>> = try {
+            .Some(zrowui_wasm_runtime.WasmAppRunner.init<fluid_gallery.State, fluid_gallery.Msg>(
+                "Fluid Functionalism",
+                width_pt,
+                height_pt,
+                dpr,
+                is_dark,
+                bg,
+                move st,
+            )?)
+        } catch { _ => .None }
+        let .Some(runner0) = move runner_res else { return -1i32 }
+        let runner = runner0
+        let carrier = zrowui_wasm_runtime.WasmRunnerBox.new<fluid_gallery.State, fluid_gallery.Msg>(move runner)
+        match std.hot.try_box_new(move carrier) {
+            .Ok(raw) => {
+                zrowui_wasm_runtime.WasmSlotC.slot_set(raw)
+                zrowui_wasm_runtime.browser_log("fluid_web init OK")
+                0i32
+            }
+            .Err(dropped) => {
+                dropped.close()
+                -2i32
+            }
+        }
+    }
+}
+
+@export("zrowui_wasm_resize")
+pub fn zrowui_wasm_resize(width_pt: f32, height_pt: f32, dpr: f32) {
+    provide { zrowui_wasm_runtime.WasmRuntimeC } {
+        let _ = with_runner() { mut r => {
+            r.resize(width_pt, height_pt, dpr)
+            0i32
+        } }
+    }
+}
+
+@export("zrowui_wasm_tick")
+pub fn zrowui_wasm_tick(now_ms: f64) -> i32 {
+    provide { zrowui_wasm_runtime.WasmRuntimeC } {
+        with_runner() { mut r => {
+            if fluid_gallery.gallery_tick(mut r.state, std.num.max(0.0f64, now_ms).to_u64()) { r.mark_dirty() }
+            // The theme can come from the button in the gallery as well as from the page around it.
+            if r.dark != r.state.dark {
+                r.dark = r.state.dark
+                r.set_clear_color(fluid_gallery.gallery_ground(r.state))
+            }
+            let answer = r.tick(now_ms, gal_view, gal_settle)
+            fluid_gallery.browser_answer(answer, now_ms, r.sess.next_wake_ns(), fluid_gallery.gallery_wants_tick(r.state))
+        } }
+    }
+}
+
+@export("zrowui_wasm_pointer")
+pub fn zrowui_wasm_pointer(kind: i32, x: f32, y: f32, button: i32, mods: i32) {
+    provide { zrowui_wasm_runtime.WasmRuntimeC } {
+        let _ = with_runner() { mut r => {
+            r.pointer(kind, x, y, button, mods, gal_update)
+            0i32
+        } }
+    }
+}
+
+/// 1 when something here scrolled, 0 when the wheel is for the page.
+@export("zrowui_wasm_wheel")
+pub fn zrowui_wasm_wheel(x: f32, y: f32, dx: f32, dy: f32, mods: i32) -> i32 {
+    provide { zrowui_wasm_runtime.WasmRuntimeC } {
+        with_runner() { mut r => {
+            if r.wheel(x, y, dx, dy, mods, gal_update) { 1i32 } else { 0i32 }
+        } }
+    }
+}
+
+@export("zrowui_wasm_key")
+pub fn zrowui_wasm_key(down: i32, key_code: i32, mods: i32) {
+    provide { zrowui_wasm_runtime.WasmRuntimeC } {
+        let _ = with_runner() { mut r => {
+            r.key(down, key_code, mods, gal_update)
+            0i32
+        } }
+    }
+}
+
+@export("zrowui_wasm_text")
+pub fn zrowui_wasm_text(bytes: [u8]) {
+    provide { zrowui_wasm_runtime.WasmRuntimeC } {
+        let text = std.text.from_utf8_slice(bytes) catch { _ => "" }
+        let _ = with_runner() { mut r => {
+            r.text(text, gal_update)
+            0i32
+        } }
+    }
+}
+
+/// Command 2 sets the theme (0 dark, else light). Command 3 says whether the system wants less motion (0 no, else yes): the module cannot ask the
+/// browser itself.
+@export("zrowui_wasm_command")
+pub fn zrowui_wasm_command(cmd_id: i32, arg0: i32) {
+    provide { zrowui_wasm_runtime.WasmRuntimeC } {
+        let _ = with_runner() { mut r => {
+            if cmd_id == zrowui_wasm_runtime.CMD_SET_THEME {
+                r.state.dark = arg0 == 0i32
+                r.emit_cue(if r.state.dark { "switch-off" } else { "switch-on" })
+                r.mark_dirty()
+            }
+            if cmd_id == zrowui_wasm_runtime.CMD_TRIGGER_ACTION {
+                r.state.system_reduced = arg0 != 0i32
+                r.mark_dirty()
+            }
+            if cmd_id == CMD_COPIED {
+                fluid_gallery.copy_done(mut r.state, arg0 != 0i32)
+                r.mark_dirty()
+            }
+            0i32
+        } }
+    }
+}
+
+/// How many bytes `zrowui_wasm_copy` has for the clipboard now, 0 for nothing. The page asks after a press or a key, while the browser still lets it write.
+@export("zrowui_wasm_copy_size")
+pub fn zrowui_wasm_copy_size() -> i32 {
+    provide { zrowui_wasm_runtime.WasmRuntimeC } {
+        with_runner() { mut r => if r.state.copying.text is .Some(text) { text.len().to_i32() } else { 0i32 } }
+    }
+}
+
+/// Puts the text into `out` and forgets it. The answer is its length, 0 when it does not fit. The page tells with command 6 what came of it.
+@export("zrowui_wasm_copy")
+pub fn zrowui_wasm_copy(mut out: [u8]) -> i32 {
+    provide { zrowui_wasm_runtime.WasmRuntimeC } {
+        let text = ""
+        let _ = with_runner() { mut r => {
+            if fluid_gallery.take_copy(mut r.state) is .Some(t) { text = t.clone() }
+            0i32
+        } }
+        if text.len() > out.len() { return 0i32 }
+        for i in 0u64..text.len() { out[i] = text.byte(i) }
+        text.len().to_i32()
+    }
+}

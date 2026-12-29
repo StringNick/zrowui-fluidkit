@@ -1,0 +1,136 @@
+namespace fluid_gallery
+
+// What waits and what is copied, the same in the window and in the browser. The host gives the time and the clipboard.
+
+/// A deadline that begins with the first tick after `start`, so nobody needs a clock to set one.
+@derive(Copy, Eq, Show)
+pub struct Wait {
+    pub ms: u64
+    pub since: Option<u64>
+}
+
+pub fn Wait.new() -> Wait { Wait { ms: 0u64, since: .None } }
+pub fn Wait.start(mut w: Wait, ms: u64) { w.ms = ms; w.since = .None }
+pub fn Wait.stop(mut w: Wait) { w.ms = 0u64; w.since = .None }
+pub fn Wait.waits(w: Wait) -> bool { w.ms > 0u64 }
+
+/// True once, when the time is over.
+pub fn Wait.over(mut w: Wait, now_ms: u64) -> bool {
+    if w.ms == 0u64 { return false }
+    let .Some(from) = w.since else { w.since = .Some(now_ms); return false }
+    // A clock that starts anew does not hold a deadline back for ever.
+    if now_ms < from { w.since = .Some(now_ms); return false }
+    if now_ms - from < w.ms { return false }
+    w.stop()
+    true
+}
+
+@derive(Copy, Eq, Show)
+pub enum CopyTarget { Name, Code, Sample(u64), Message(u64) }
+
+/// One copy at a time: the text for the host, then what came of it for as long as the button says so.
+pub struct Copying {
+    pub text: Option<str>
+    pub target: CopyTarget
+    pub clear: Wait
+}
+
+pub fn Copying.new() -> Copying { Copying { text: .None, target: .Name, clear: Wait.new() } }
+pub fn Copying.ask(mut c: Copying, target: CopyTarget, text: str) { c.target = target; c.text = .Some(text.clone()); c.clear.stop() }
+
+/// The text to put on the clipboard now. The host asks after each `update` and answers with `copy_done`.
+pub fn take_copy(mut s: State) -> Option<str> { std.mem.replace<Option<str>>(mut s.copying.text, .None) }
+
+pub fn copy_done(mut s: State, ok: bool) {
+    match s.copying.target {
+        .Code => chat_copied(mut s.chat, .Copy, ok)
+        .Sample(i) => chat_copied(mut s.chat, .CopyCode(i), ok)
+        .Name => s.fields.status = if ok { .Copied } else { .Error }
+        .Message(i) => chat_copied(mut s.chat, .CopyMessage(i), ok)
+    }
+    s.copying.clear.start(2000u64)
+    s.touch()
+}
+
+fn copy_clear(mut s: State) {
+    s.fields.status = .Idle
+    chat_copy_seen(mut s.chat)
+}
+
+/// How long a host may sleep between two calls of `gallery_tick` while something waits for one.
+pub const TICK_MS: u32 = 33u32
+
+/// Moves what goes by itself. True when the views must be built again. A page with a timer adds its `foo_tick` here and its `foo_wants_tick` below.
+pub fn gallery_tick(mut s: State, now_ms: u64) -> bool {
+    let changed = false
+    if s.copying.clear.over(now_ms) { copy_clear(mut s); changed = true }
+    if actions_wants_tick(s.actions) && actions_tick(mut s.actions, now_ms) { changed = true }
+    if fields_wants_tick(s.fields) && fields_tick(mut s.fields, now_ms) { changed = true }
+    if layers_wants_tick(s.layers) && layers_tick(mut s.layers, now_ms) { changed = true }
+    if tables_wants_tick(s.tables) && tables_tick(mut s.tables, now_ms) { changed = true }
+    // An answer that is being written waits while its page is not shown.
+    if s.page == .Chat && chat_wants_tick(s.chat) && chat_tick(mut s.chat, now_ms) { changed = true }
+    if s.page == .Questions && steps_wants_tick(s.chat) && steps_tick(mut s.chat, now_ms) { changed = true }
+    if changed { s.touch() }
+    changed
+}
+
+/// Whether anything waits for `gallery_tick`. While not, the host asks for no frame and sets no alarm.
+pub fn gallery_wants_tick(s: State) -> bool {
+    s.copying.clear.waits() || actions_wants_tick(s.actions) || fields_wants_tick(s.fields) || layers_wants_tick(s.layers) || tables_wants_tick(s.tables)
+        || (s.page == .Chat && chat_wants_tick(s.chat)) || (s.page == .Questions && steps_wants_tick(s.chat))
+}
+
+/// What a browser module answers to a frame. Bit 2: the next frame at once. Bit 4: one more after the milliseconds from bit 8 up. `wake_ns` is when the session has
+/// something to do by the clock alone, a tooltip or the caret; `ticks` that a timer of the gallery runs.
+pub fn browser_answer(answer: i32, now_ms: f64, wake_ns: Option<u64>, ticks: bool) -> i32 {
+    if (answer & 2i32) != 0i32 { return answer }
+    let wait = 60_000.0f64
+    if wake_ns is .Some(at) { wait = std.num.min(wait, std.num.max(0.0f64, at.to_f64() / 1_000_000.0f64 - now_ms)) }
+    else if !ticks { return answer }
+    if ticks { wait = std.num.min(wait, TICK_MS.to_f64()) }
+    answer | 4i32 | ((wait.to_i32() + 1i32) << 8)
+}
+
+/// The color behind the views.
+pub fn gallery_ground(s: State) -> zrowui_core_tree.Color { s.kit().surface() }
+
+/// What the window needs besides the views: the tooltip and the wish for less motion. The host calls it once a frame.
+pub fn gallery_dress(s: State, mut sess: zrowui_ui.AppSession<Msg>) {
+    sess.set_tooltip_look(zrowui_fluidkit.tooltip_look(s.kit()))
+    let calm = s.reduced || s.system_reduced
+    if sess.is_reduced_motion() != calm { sess.set_reduced_motion(calm) }
+}
+
+test "a wait begins with its first tick and is over once" {
+    let w = Wait.new()
+    assert !w.over(5u64) && !w.waits()
+    w.start(100u64)
+    assert !w.over(1000u64) && !w.over(1099u64) && w.waits()
+    assert w.over(1100u64) && !w.waits() && !w.over(9000u64)
+}
+
+test "the receipt and the copied mark go away by the clock of the host" {
+    let s = State.new()
+    let none = zrowui_ui.UiEvent.empty()
+    let _ = update(mut s, .Actions(.Archive(true)), none.clone())
+    let _ = update(mut s, .Fields(.Copy), none.clone())
+    assert take_copy(mut s) == .Some(s.fields.name.clone()) && take_copy(mut s).is_none()
+    copy_done(mut s, true)
+    assert s.actions.receipt && s.fields.status == .Copied && gallery_wants_tick(s)
+    let _ = gallery_tick(mut s, 10u64)
+    let work = s.work
+    assert gallery_tick(mut s, 2010u64) && s.fields.status == .Idle && s.work > work && gallery_wants_tick(s)
+    // A toast with an action stays six seconds.
+    for at in 0u64..80u64 { let _ = gallery_tick(mut s, 2110u64 + at * 100u64) }
+    assert !s.actions.receipt && !gallery_wants_tick(s)
+}
+
+test "a frame answers with the shortest wait, and with none when nothing waits" {
+    assert browser_answer(1i32, 100.0f64, .None, false) == 1i32
+    assert browser_answer(3i32, 100.0f64, .Some(200_000_000u64), true) == 3i32
+    assert browser_answer(1i32, 100.0f64, .Some(300_000_000u64), false) == (5i32 | (201i32 << 8))
+    assert browser_answer(1i32, 100.0f64, .Some(50_000_000u64), false) == (5i32 | (1i32 << 8))
+    assert browser_answer(1i32, 100.0f64, .Some(300_000_000u64), true) == (5i32 | (34i32 << 8))
+    assert browser_answer(1i32, 100.0f64, .None, true) == (5i32 | (34i32 << 8))
+}

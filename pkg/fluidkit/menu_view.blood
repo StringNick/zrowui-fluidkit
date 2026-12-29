@@ -1,0 +1,155 @@
+namespace zrowui_fluidkit
+
+/// One highlight for the whole list: it glides from row to row.
+fn menu_fill(k: Kit, id: str, color: zrowui_core_tree.Color, tier: SpringTier) -> zrowui_ui.View<MenuAction> {
+    zrowui_ui.box_view<MenuAction>(overlay_inset().background_color(color).border_radius(k.popup_shape().bg).pointer_events(.None), [])
+        .with_key(id).with_layout_id_transition(id, spring(tier)).with_transition(spring(.Fast)).with_enter(zrowui_engine.EnterMotion.fade())
+}
+
+/// Chosen neighbours read as one block: the inner corners are square and the fill covers the gap.
+fn menu_band(k: Kit, id: str, above: bool, below: bool) -> zrowui_ui.View<MenuAction> {
+    let r = k.popup_shape().merged_bg
+    let (t, b) = (if above { 0.0f32 } else { r }, if below { 0.0f32 } else { r })
+    zrowui_ui.box_view<MenuAction>(overlay_inset().top(if above { -1.0f32 } else { 0.0f32 }).bottom(if below { -1.0f32 } else { 0.0f32 })
+        .border_radius_each(t, t, b, b).background_color(k.theme.active).pointer_events(.None), [])
+        .with_key(id).with_transition(spring(.Moderate)).with_enter(zrowui_engine.EnterMotion.fade()).with_exit(exit_for(.Moderate))
+}
+
+fn faint_border(k: Kit) -> zrowui_core_tree.Color { faded(k.theme.border, 0.6f32) }
+
+fn menu_rule(k: Kit) -> zrowui_ui.View<MenuAction> {
+    zrowui_ui.box_view<MenuAction>(zrowui_ui.Style.new().height(1.0f32).flex_shrink(0.0f32).margin_xy(-4.0f32, 2.0f32)
+        .background_color(faint_border(k)), []).with_role("separator")
+}
+
+fn menu_is_list(mode: MenuMode) -> bool { mode == .Combo || mode == .Select || mode == .Command }
+
+@derive(Copy)
+struct RowPlace { active: bool, above: bool, below: bool, aims: bool }
+
+fn menu_row(k: Kit, p: MenuProps, item: MenuItem, mode: MenuMode, at: RowPlace) -> zrowui_ui.View<MenuAction> {
+    let checked = item.checked == .Some(true)
+    let expanded = item.branch && !p.branch.is_empty() && p.branch == item.id
+    let lit = at.active || expanded
+    let ground = k.surface()
+    if checked && !item.toggle { ground = over(ground, k.theme.active) }
+    if lit { ground = over(ground, k.theme.hover) }
+    let ink = if item.destructive { ink_on(k.theme, k.theme.destructive, ground) }
+        else if lit || checked { k.theme.foreground } else { k.theme.muted_foreground }
+    let cells: Vec<zrowui_ui.View<MenuAction>> = []
+    if checked && !item.toggle {
+        cells.push(if p.multiple { menu_band(k, "chosen", at.above, at.below) } else { menu_fill(k, "${p.id}-chosen", k.theme.active, .Moderate) })
+    }
+    if at.active { cells.push(menu_fill(k, "${p.id}-light", k.theme.hover, .Fast)) }
+    else if expanded { cells.push(menu_fill(k, "${p.id}-open", k.theme.hover, .Fast)) }
+    if item.icon is .Some(name) { cells.push(thickening_icon<MenuAction>(name, k.size.icon, ink, lit || checked, "")) }
+    let label = weight_label<MenuAction>(k, item.label, .Body, ink, checked && !item.toggle)
+    let grow = zrowui_ui.Style.new().min_width(0.0f32).flex_grow(1.0f32).flex_shrink(1.0f32)
+    if item.description.is_empty() { cells.push(zrowui_ui.row<MenuAction>(grow.clip(true), [move label])) }
+    else {
+        let note = zrowui_ui.text<MenuAction>(item.description, text_style(k, if mode == .Command { .Body } else { .Caption }, quiet_on(k.theme, ground))
+            .no_wrap().ellipsis().min_width(0.0f32).flex_shrink(1.0f32)).tooltip_when_cut(zrowui_ui.AnchoredPlacement.above())
+        cells.push(if mode == .Command { zrowui_ui.row<MenuAction>(grow.gap(8.0f32 * k.scale), [label.merge_style(zrowui_ui.Style.new().flex_shrink(0.0f32)), move note]) }
+            else { zrowui_ui.col<MenuAction>(grow, [move label, move note]) })
+    }
+    if !item.shortcut.is_empty() { cells.push(key_caps<MenuAction>(k, item.shortcut.split("+"), false)) }
+    if item.branch { cells.push(thickening_icon<MenuAction>(.ChevronRight, k.size.icon, ink, lit, "")) }
+    else if item.checked.is_some() {
+        let mark = zrowui_ui.box_view<MenuAction>(zrowui_ui.Style.new().size(k.size.icon, k.size.icon).flex_shrink(0.0f32), [])
+        if checked {
+            mark = mark.child(thickening_icon<MenuAction>(.Check, k.size.icon, k.theme.foreground, true, "").with_transition(spring(.Fast))
+                .with_enter(zrowui_engine.EnterMotion.fade().from_scale(0.6f32)).with_exit(exit_for(.Fast).to_scale(0.8f32)))
+        }
+        cells.push(move mark)
+    }
+    let role = if menu_is_list(mode) { zrowui_core_ax.ROLE_OPTION }
+        else if p.multiple || item.toggle { zrowui_core_ax.ROLE_MENU_ITEM_CHECK_BOX }
+        else if item.checked.is_some() { zrowui_core_ax.ROLE_MENU_ITEM_RADIO } else { zrowui_core_ax.ROLE_MENU_ITEM }
+    let row = zrowui_ui.row<MenuAction>(menu_row_style(k), move cells)
+        .with_key(item.id).with_test_id("${p.id}-item-${item.id}")
+        .with_ax_role(role.to_u16()).with_ax_label(item.label).keep_in_view(at.active)
+    if menu_is_list(mode) { row = row.with_state(.Selected, checked) }
+    else if item.checked.is_some() { row = row.with_state(.Checked, checked) }
+    if item.branch { row = row.with_state(.Expanded, expanded) }
+    if item.disabled { return row.with_disabled(true).merge_style(zrowui_ui.Style.new().opacity(0.5f32)) }
+    let reach = if item.branch { MenuAction.Aim(item.id.clone()) } else { MenuAction.Focus(.Item(item.id.clone())) }
+    // Only a menu with submenus has to follow the pointer inside a row.
+    if at.aims { row = row.on_pointer_move(if item.branch { .Aim(item.id.clone()) } else { .Focus(.Item(item.id.clone())) }) }
+    row.on_hover(move reach).on_click(menu_pick(item)).with_focusable(false).merge_style(zrowui_ui.Style.new().press_bg(k.theme.active).cursor(.Pointer))
+}
+
+fn menu_row_style(k: Kit) -> zrowui_ui.Style {
+    zrowui_ui.Style.new().min_height(k.size.control).flex_shrink(0.0f32).align_items(.Center).gap(k.size.gap)
+        .padding_xy(k.size.item_px, half(4.0f32 * k.scale)).border_radius(k.popup_shape().item)
+}
+
+fn menu_heading(k: Kit, label: str) -> zrowui_ui.View<MenuAction> {
+    text<MenuAction>(k, label, .Caption, k.theme.muted_foreground)
+        .merge_style(zrowui_ui.Style.new().padding_xy(k.size.item_px, half(6.0f32 * k.scale)).flex_shrink(0.0f32))
+}
+
+fn menu_checked(p: MenuProps, r: MenuResults, at: u64) -> bool {
+    at < r.rows.len() && p.items[r.rows[at]].checked == .Some(true)
+}
+
+fn menu_rows(k: Kit, p: MenuProps, mode: MenuMode, r: MenuResults) -> zrowui_ui.View<MenuAction> {
+    let kids: Vec<zrowui_ui.View<MenuAction>> = []
+    let group = ""
+    let aims = false
+    for i in r.rows { if p.items[i].branch { aims = true } }
+    for n in 0u64..r.rows.len() {
+        let item = p.items[r.rows[n]].clone()
+        let opens = item.group != group
+        if opens || item.separator {
+            if !kids.is_empty() && !(mode == .Command) { kids.push(menu_rule(k).with_key("rule-${item.id}")) }
+        }
+        if opens {
+            group = item.group.clone()
+            if !group.is_empty() {
+                let head = menu_heading(k, group).with_key("group-$group")
+                if mode == .Command && !kids.is_empty() { head = head.merge_style(zrowui_ui.Style.new().margin_top(4.0f32 * k.scale)) }
+                kids.push(move head)
+            }
+        }
+        let next = n + 1u64 < r.rows.len() && p.items[r.rows[n + 1u64]].group == group && menu_checked(p, r, n + 1u64)
+        let place = RowPlace { active: r.active == .Item(item.id.clone()), above: !opens && n > 0u64 && menu_checked(p, r, n - 1u64), below: next, aims: aims }
+        kids.push(menu_row(k, p, item, mode, place))
+    }
+    if r.create {
+        let label = "Create “${p.state.query.trim()}”"
+        let active = r.active == .Create
+        let ink = if active { k.theme.foreground } else { k.theme.muted_foreground }
+        let cells: Vec<zrowui_ui.View<MenuAction>> = []
+        if active { cells.push(menu_fill(k, "${p.id}-light", k.theme.hover, .Fast)) }
+        cells.push(thickening_icon<MenuAction>(.Plus, k.size.icon, ink, active, ""))
+        cells.push(zrowui_ui.text<MenuAction>(label, text_style(k, .Body, ink).no_wrap().ellipsis().min_width(0.0f32).flex_shrink(1.0f32)))
+        if !kids.is_empty() { kids.push(menu_rule(k).with_key("rule-create")) }
+        kids.push(zrowui_ui.row<MenuAction>(menu_row_style(k).press_bg(k.theme.active).cursor(.Pointer), move cells)
+            .with_key("${p.id}-create").with_test_id("${p.id}-create")
+            .with_ax_role(zrowui_core_ax.ROLE_OPTION.to_u16()).with_ax_label(label)
+            .on_hover(.Focus(.Create)).on_click(.Create(p.state.query.trim())).with_focusable(false).keep_in_view(active))
+    }
+    if kids.is_empty() {
+        kids.push(zrowui_ui.row<MenuAction>(zrowui_ui.Style.new().padding_xy(k.size.px, 24.0f32 * k.scale).justify_content(.Center).flex_shrink(0.0f32), [
+            text<MenuAction>(k, p.empty, .Body, k.theme.muted_foreground),
+        ]).with_key("empty").with_ax_role(zrowui_core_ax.ROLE_STATUS.to_u16()).with_ax_label(p.empty))
+    }
+    let cap = match mode { .Select | .Combo => 300.0f32, .Command => 336.0f32, _ => 480.0f32 }
+    let role = match mode { .Select | .Combo | .Command => zrowui_core_ax.ROLE_LIST_BOX, .Inline => zrowui_core_ax.ROLE_GROUP, _ => zrowui_core_ax.ROLE_MENU }
+    let look = zrowui_ui.Style.new().padding(4.0f32).gap(2.0f32).max_height(cap * k.scale).flex_shrink(1.0f32)
+    scroll_area<MenuAction>(k, ScrollAreaProps {}, look, move kids).with_focusable(false)
+        .with_test_id("${p.id}-list").with_ax_label(p.label).with_ax_role(role.to_u16())
+}
+
+fn menu_body(k: Kit, p: MenuProps, mode: MenuMode) -> zrowui_ui.View<MenuAction> {
+    let r = menu_results(p, mode)
+    let v = menu_keys(menu_rows(k, p, mode, r), p, r, false).key_scope().with_focusable(true)
+        .when(.FocusVisible, zrowui_ui.Style.new().outline(0.0f32, 0.0f32, zrowui_ui.transparent()))
+    // A submenu that only follows the pointer leaves the keys to its parent. Entering it makes a new list, which takes them.
+    if mode == .Inline { v } else if p.state.idle { v.with_key("${p.id}-idle") } else { v.with_key("${p.id}-keys").autofocus() }
+}
+
+pub fn menu<Msg>(k: Kit, p: MenuProps, emit: fn(move MenuAction) -> Msg) -> zrowui_ui.View<Msg> {
+    popup_surface<MenuAction>(k, [menu_body(popup_kit(k), p, .Inline)])
+        .merge_style(zrowui_ui.Style.new().width(p.width * k.scale).max_width_pct(100.0f32)).map(emit)
+}

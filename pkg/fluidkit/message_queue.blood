@@ -1,0 +1,187 @@
+namespace zrowui_fluidkit
+
+/// A message that waits for the reply before it.
+pub struct QueuedMessage {
+    pub id: str
+    pub body: str
+    pub files: Vec<ChatMessageFile>
+}
+
+pub fn QueuedMessage.new(id: str, body: str) -> QueuedMessage { QueuedMessage { id: id.clone(), body: body.clone(), files: [] } }
+pub fn QueuedMessage.with_files(move q: QueuedMessage, move files: Vec<ChatMessageFile>) -> QueuedMessage { q.files = move files; q }
+
+/// The first item goes next and stands lowest, by the message field.
+pub struct MessageQueue {
+    pub items: Vec<QueuedMessage>
+    pub hovered: bool
+    pub pinned: bool
+}
+
+@derive(Eq, Show)
+pub enum MessageQueueMsg {
+    Enter, Leave, Pin,
+    Send(str), Edit(str), Remove(str),
+    /// True is towards the front.
+    Shift(str, bool),
+    Drop(str),
+}
+
+/// What the owner has to do: these items have left the queue.
+pub enum MessageQueueEffect { Send(QueuedMessage), Edit(QueuedMessage) }
+
+pub fn MessageQueue.new(move items: Vec<QueuedMessage>) -> MessageQueue { MessageQueue { items: move items, hovered: false, pinned: false } }
+
+pub fn MessageQueue.len(q: MessageQueue) -> u64 { q.items.len() }
+
+pub fn MessageQueue.index_of(q: MessageQueue, id: str) -> Option<u64> {
+    for i in 0u64..q.items.len() { if q.items[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn MessageQueue.take(mut q: MessageQueue, id: str) -> Option<QueuedMessage> {
+    let .Some(at) = q.index_of(id) else { return .None }
+    let out = q.items[at].clone()
+    q.items = [q.items[i].clone() for i in 0u64..q.items.len() if i != at]
+    if q.items.len() < 2u64 { q.pinned = false }
+    .Some(move out)
+}
+
+/// The message that goes when the reply before it ends.
+pub fn MessageQueue.take_next(mut q: MessageQueue) -> Option<QueuedMessage> {
+    if q.items.is_empty() { return .None }
+    let id = q.items[0u64].id.clone()
+    q.take(id)
+}
+
+pub fn MessageQueue.move_to(mut q: MessageQueue, id: str, to: u64) -> bool {
+    let .Some(at) = q.index_of(id) else { return false }
+    if to >= q.items.len() || to == at { return false }
+    let moved = q.items[at].clone()
+    let next: Vec<QueuedMessage> = []
+    for i in 0u64..q.items.len() {
+        if i == at { continue }
+        if next.len() == to { next.push(moved.clone()) }
+        next.push(q.items[i].clone())
+    }
+    if next.len() < q.items.len() { next.push(move moved) }
+    q.items = move next
+    true
+}
+
+pub fn MessageQueue.update(mut q: MessageQueue, move msg: MessageQueueMsg, ev: zrowui_ui.UiEvent) -> Option<MessageQueueEffect> {
+    match move msg {
+        .Enter => q.hovered = true
+        .Leave => q.hovered = false
+        .Pin => { q.pinned = !q.pinned; if !q.pinned { q.hovered = false } }
+        .Send(id) => if q.take(id) is .Some(m) { return .Some(.Send(m)) }
+        .Edit(id) => if q.take(id) is .Some(m) { return .Some(.Edit(m)) }
+        .Remove(id) => { let _ = q.take(id) }
+        .Shift(id, front) => {
+            if q.index_of(id) is .Some(i) {
+                if front { if i > 0u64 { let _ = q.move_to(id, i - 1u64) } } else { let _ = q.move_to(id, i + 1u64) }
+            }
+        }
+        .Drop(over) => if q.index_of(over) is .Some(i) { let _ = q.move_to(ev.drag_data, i) }
+    }
+    .None
+}
+
+fn queue_action<Msg: std.Clone>(k: Kit, id: str, label: str, name: IconName, shown: bool, msg: Msg) -> zrowui_ui.View<Msg> {
+    let on = zrowui_ui.Style.new().opacity(1.0f32)
+    icon_button<Msg>(k.with_size(.Compact), label, name, .Xs, msg).with_test_id(id)
+        .merge_style(zrowui_ui.Style.new().opacity(if shown { 1.0f32 } else { 0.0f32 }).align_self(.Center))
+        .when_group("queue-card", .Hovered, on).when_group("queue-card", .FocusWithin, on)
+}
+
+/// Waiting messages as a pile. It opens under the pointer, or for good with the button beside it. `touch` keeps the actions in sight.
+pub fn message_queue<Msg: std.Clone>(k: Kit, id: str, q: MessageQueue, touch: bool, send: fn(move MessageQueueMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let count = q.items.len()
+    if count == 0u64 { return overlay_hidden<Msg>() }
+    let compact = k.size.variant == .Compact
+    let card_h = half((if compact { 38.0f32 } else { 44.0f32 }) * k.scale)
+    let peek = half(12.0f32 * k.scale)
+    let gap = half(8.0f32 * k.scale)
+    let gutter = half(36.0f32 * k.scale)
+    let open = count > 1u64 && (q.hovered || q.pinned)
+    let raised = k.above(2u32)
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    for back in 0u64..count {
+        let i = count - 1u64 - back
+        let item = q.items[i].clone()
+        let depth = std.num.min(i, 2u64).to_f32()
+        let front = i == 0u64
+        let live = open || front
+        let pose = zrowui_ui.Style.new().position(.Absolute).left(gutter).right(gutter).height(card_h).origin_top()
+            .bottom(if open { i.to_f32() * (card_h + gap) } else { depth * peek }).scale(if open { 1.0f32 } else { 1.0f32 - 0.05f32 * depth })
+            .opacity(if open || i < 3u64 { 1.0f32 } else { 0.0f32 })
+            .border_radius(k.shape.bg).background_color(raised.surface()).padding_xy(half(12.0f32 * k.scale), 0.0f32).align_items(.Center).gap(gap)
+        if !live { pose = pose.pointer_events(.None) }
+        let words = if !item.body.is_empty() { item.body.clone() } else if item.files.len() == 1u64 { file_name(item.files[0u64]) } else { "${item.files.len()} files" }
+        let cells: Vec<zrowui_ui.View<Msg>> = []
+        for f in 0u64..std.num.min(2u64, item.files.len()) {
+            cells.push(file_thumbnail<Msg>(raised, FileThumbnailProps.new(item.files[f]).with_size(if compact { 24.0f32 } else { 28.0f32 })
+                .with_radius(nested_radius(k.shape.bg, 2.0f32, 0.0f32)), .None))
+        }
+        if item.files.len() > 2u64 && !item.body.is_empty() { cells.push(text<Msg>(k, "+${item.files.len() - 2u64}", .Caption, k.theme.muted_foreground)) }
+        cells.push(zrowui_ui.text<Msg>(words, text_style(k, .Subtitle, k.theme.muted_foreground).font_weight(400u16).no_wrap().ellipsis()
+            .min_width(0.0f32).flex_grow(1.0f32).flex_basis(0.0f32)).with_test_id("$id-body-$i").tooltip_when_cut(zrowui_ui.AnchoredPlacement.above()))
+        if live {
+            let send_id = if front { "$id-send-next" } else { "$id-send-$i" }
+            cells.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(half(2.0f32 * k.scale)).flex_shrink(0.0f32).align_items(.Center), [
+                queue_action<Msg>(k, "$id-edit-$i", "Edit", .Pencil, touch, send(.Edit(item.id.clone()))),
+                queue_action<Msg>(k, "$id-remove-$i", "Remove", .X, touch, send(.Remove(item.id.clone()))),
+                queue_action<Msg>(k, send_id, "Send now", .ArrowUp, touch, send(.Send(item.id.clone()))),
+            ]))
+        }
+        let shade = shadow_recipes(k.theme, if open || i < 3u64 { 3u32 } else { 1u32 })
+        let card = zrowui_ui.row<Msg>(pose, move cells).with_shadows(shade.view_of()).with_key(item.id).with_test_id("$id-card-$i").group("queue-card")
+            .with_role("listitem").with_ax_label("Queued ${i + 1u64} of $count, $words")
+            .with_transition(spring(.Moderate)).with_enter(zrowui_engine.EnterMotion.fade().from_offset(0.0f32, 14.0f32).from_scale(0.96f32))
+            .with_exit(exit_for(.Moderate).to_scale(0.9f32))
+            .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 1.0f32, k.theme.focus))
+            .when(.Dragging, zrowui_ui.Style.new().opacity(0.5f32))
+        if live {
+            card = card.with_focusable(true).draggable(id, item.id).drop_target(id).on_drop(send(.Drop(item.id.clone())))
+                .on_key("Enter", send(.Edit(item.id.clone()))).on_key("F2", send(.Edit(item.id.clone())))
+                .on_key("Delete", send(.Remove(item.id.clone()))).on_key("Backspace", send(.Remove(item.id.clone())))
+                .on_key("Alt+ArrowDown", send(.Shift(item.id.clone(), true))).on_key("Alt+ArrowUp", send(.Shift(item.id.clone(), false)))
+        }
+        kids.push(move card)
+    }
+    let side = zrowui_ui.Style.new().position(.Absolute).bottom(0.0f32).width(gutter).height(card_h).align_items(.Center).justify_content(.Center)
+    kids.push(zrowui_ui.col<Msg>(side.clone().left(0.0f32), [
+        icon<Msg>(.CornerDownLeft, k.size.icon, k.theme.muted_foreground).merge_style(zrowui_ui.Style.new().scale_xy(-1.0f32, 1.0f32)),
+    ]).with_key("arrow"))
+    if count > 1u64 {
+        let label = if q.pinned { "Fold the queue" } else { "Show all $count queued" }
+        let toggle = zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(k.size.segment_item).min_width(k.size.segment_item).align_items(.Center).justify_content(.Center)
+            .border_radius(k.shape.button).cursor(.Pointer).hover_bg(k.theme.hover).press_bg(k.theme.active), [
+            if q.pinned { icon<Msg>(.ChevronDown, k.size.icon, k.theme.muted_foreground) }
+            else { zrowui_ui.text<Msg>("$count", text_style(k, .Caption, k.theme.muted_foreground).tabular_nums()) },
+        ]).with_role("button").with_ax_label(label).with_state(.Expanded, open).with_test_id("$id-toggle").on_click(send(.Pin))
+            .tooltip(label, zrowui_ui.AnchoredPlacement.above()).when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus))
+        kids.push(zrowui_ui.col<Msg>(side.right(0.0f32), [move toggle]).with_key("count"))
+    }
+    let n = count.to_f32()
+    let height = if open { n * card_h + (n - 1.0f32) * gap } else { card_h + std.num.min(count - 1u64, 2u64).to_f32() * peek }
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().width_pct(100.0f32).height(height).flex_shrink(0.0f32), move kids)
+        .with_test_id(id).with_role("list").with_ax_label("$count queued").on_hover(send(.Enter)).on_hover_end(send(.Leave))
+        .with_transition(spring(.Moderate).only(zrowui_engine.MOTION_LAYOUT))
+        .with_enter(zrowui_engine.EnterMotion.fade()).with_exit(exit_for(.Moderate))
+}
+
+/// A bare column for queued cards of your own. `message_queue` is the pile.
+pub fn queued_stack<Msg>(k: Kit, move items: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().width_pct(100.0f32).min_width(0.0f32).gap(half(8.0f32 * k.scale)), move items)
+        .with_role("list").with_layout_transition(spring(.Moderate)).with_enter(zrowui_engine.EnterMotion.fade()).with_exit(exit_for(.Moderate))
+}
+
+pub fn queued_stack_item<Msg>(k: Kit, key: str, test_id: str, move body: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    let shade = shadow_recipes(k.theme, 3u32)
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().width_pct(100.0f32).min_width(0.0f32)
+        .min_height(half((if k.size.variant == .Compact { 38.0f32 } else { 44.0f32 }) * k.scale)).justify_content(.Center)
+        .padding_xy(half(12.0f32 * k.scale), half(6.0f32 * k.scale)).border_radius(k.shape.bg).background_color(k.above(2u32).surface()), [move body])
+        .with_shadows(shade.view_of()).with_key(key).with_test_id(test_id).with_role("listitem").with_transition(spring(.Moderate))
+        .with_enter(zrowui_engine.EnterMotion.fade().from_offset(0.0f32, 14.0f32).from_scale(0.96f32))
+        .with_exit(exit_for(.Moderate).to_scale(0.9f32))
+}

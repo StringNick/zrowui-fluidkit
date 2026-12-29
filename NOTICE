@@ -1,0 +1,23 @@
+zrowui-fluidkit
+Copyright (c) 2026 Nikita Orlov
+
+Licensed under the MIT License, see LICENSE.
+
+This is a port of Fluid Functionalism to Blood and zrowui. The design, the sizes, the colours, the motion and the behaviour of its
+components come from that project, rewritten in Blood and changed on the way:
+
+- Fluid Functionalism, Copyright (c) 2026 Micka Touillaud, MIT License
+  https://www.fluidfunctionalism.com
+  https://github.com/mickadesign/fluid-functionalism
+  The full text: licenses/FluidFunctionalism.txt
+
+It also has in it:
+
+- Lucide icons, as vectors in pkg/fluidkit/icon_lucide.blood, ISC License, with portions of Feather under the MIT License
+  https://lucide.dev
+  The full text: licenses/Lucide.txt
+- The Inter font in fonts/inter, SIL Open Font License 1.1
+  https://rsms.me/inter
+  The full text: fonts/inter/LICENSE.txt
+
+This is an independent port. The author of Fluid Functionalism did not make or approve it.

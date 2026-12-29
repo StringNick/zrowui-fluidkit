@@ -1,0 +1,474 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum SliderLook {
+    /// A round knob on a pill, the label and the value beside it.
+    Knob,
+    /// A bordered row with a dot for each step, and the label and the value inside.
+    Pips,
+    /// The same row without the dots, for a value that glides.
+    Scrubber,
+}
+
+/// Where a `Knob` slider writes its label and value. `Tooltip` shows the value only in the bubble.
+@derive(Copy, Eq, Show)
+pub enum SliderValuePlace { Top, Bottom, Left, Right, Tooltip }
+
+pub struct SliderProps {
+    pub id: str
+    pub label: str
+    pub min: f32
+    pub max: f32
+    pub step: f32
+    pub value: f32
+    pub upper: Option<f32>
+    pub disabled: bool
+    pub held_upper: Option<bool>
+    pub hover_value: Option<f32>
+    pub show_value: bool
+    pub show_steps: bool
+    pub unit: str
+    pub look: SliderLook
+    pub place: SliderValuePlace
+    /// The only values it can have, in order, when they are not evenly spaced.
+    pub stops: Vec<f32>
+    /// Measured by the view, 0 until then.
+    pub width: f32
+    pub words: [f32; 2]
+}
+
+pub fn SliderProps.new(id: str, label: str, value: f32) -> SliderProps {
+    SliderProps {
+        id: id.clone(),
+        label: label.clone(),
+        min: 0.0f32,
+        max: 100.0f32,
+        step: 1.0f32,
+        value: value,
+        upper: .None,
+        disabled: false,
+        held_upper: .None,
+        hover_value: .None,
+        show_value: true,
+        show_steps: false,
+        unit: "",
+        look: .Knob,
+        place: .Top,
+        stops: [],
+        width: 0.0f32,
+        words: [0.0f32, 0.0f32],
+    }
+}
+
+pub fn SliderProps.with_look(move p: SliderProps, look: SliderLook) -> SliderProps { p.look = look; p }
+pub fn SliderProps.with_value_place(move p: SliderProps, place: SliderValuePlace) -> SliderProps { p.place = place; p }
+
+/// Uneven values in rising order. The first and the last become the range.
+pub fn SliderProps.with_stops(move p: SliderProps, move stops: Vec<f32>) -> SliderProps {
+    if stops.is_empty() { return p }
+    p.min = stops[0]
+    p.max = stops[stops.len() - 1u64]
+    p.stops = move stops
+    p.value = snap_value(p, p.value)
+    if p.upper is .Some(high) { p.upper = .Some(std.f32.max(p.value, snap_value(p, high))) }
+    p
+}
+
+pub fn SliderProps.with_range(move p: SliderProps, min: f32, max: f32, step: f32) -> SliderProps {
+    p.min = min
+    p.max = max
+    p.step = step
+    p.value = snap_value(p, p.value)
+    if p.upper is .Some(high) { p.upper = .Some(std.f32.max(p.value, snap_value(p, high))) }
+    p
+}
+
+pub fn SliderProps.with_upper(move p: SliderProps, upper: f32) -> SliderProps {
+    p.upper = .Some(std.f32.max(p.value, snap_value(p, upper)))
+    p
+}
+
+pub fn SliderProps.with_unit(move p: SliderProps, unit: str) -> SliderProps {
+    p.unit = unit.clone()
+    p
+}
+
+pub fn SliderProps.with_show_value(move p: SliderProps, show: bool) -> SliderProps {
+    p.show_value = show
+    p
+}
+
+pub fn SliderProps.with_show_steps(move p: SliderProps, show: bool) -> SliderProps {
+    p.show_steps = show
+    p
+}
+
+pub fn SliderProps.with_disabled(move p: SliderProps, disabled: bool) -> SliderProps {
+    p.disabled = disabled
+    if disabled {
+        p.held_upper = .None
+        p.hover_value = .None
+    }
+    p
+}
+
+pub fn SliderProps.is_dragging(p: SliderProps) -> bool { p.held_upper.is_some() }
+
+pub fn SliderProps.is_hovering(p: SliderProps) -> bool { p.hover_value.is_some() && !p.disabled }
+
+fn f32_abs(x: f32) -> f32 {
+    if x < 0.0f32 { -x } else { x }
+}
+
+fn nearest_stop(p: SliderProps, raw: f32) -> u64 {
+    let best = 0u64
+    for i in 1u64..p.stops.len() { if f32_abs(p.stops[i] - raw) < f32_abs(p.stops[best] - raw) { best = i } }
+    best
+}
+
+/// `n` steps from `v`, along the stops when there are any.
+fn slider_step(p: SliderProps, v: f32, n: f32) -> f32 {
+    if p.stops.is_empty() { return v + p.step * n }
+    let at = std.f32.clamp(nearest_stop(p, v).to_f32() + n, 0.0f32, (p.stops.len() - 1u64).to_f32())
+    p.stops[at.to_u64()]
+}
+
+/// Where the pointer is along the values, 0 to 1. The row of pips keeps its ends 12 points inside, at any zoom.
+fn slider_ratio(p: SliderProps, ev: zrowui_ui.UiEvent) -> f32 {
+    let inset = if p.look is .Pips { ev.box_h * 0.375f32 } else { 0.0f32 }
+    std.f32.clamp((ev.local_x - inset) / std.f32.max(1.0f32, ev.box_w - inset * 2.0f32), 0.0f32, 1.0f32)
+}
+
+/// Two knobs never cover each other: the held one stops 10 points short of the other, at the next whole step.
+fn slider_gap(p: SliderProps, width: f32) -> f32 {
+    let wanted = (p.max - p.min) * 10.0f32 / std.f32.max(1.0f32, width)
+    if p.stops.is_empty() { std.f32.min(p.max - p.min, std.f32.ceil(wanted / p.step) * p.step) } else { 0.0f32 }
+}
+
+fn snap_value(p: SliderProps, raw: f32) -> f32 {
+    if p.max <= p.min || p.step <= 0.0f32 || !std.f32.is_finite(raw) {
+        return std.f32.clamp(p.value, p.min, std.f32.max(p.min, p.max))
+    }
+    if !p.stops.is_empty() { return p.stops[nearest_stop(p, raw)] }
+    let snapped = p.min + std.f32.round((raw - p.min) / p.step) * p.step
+    std.f32.clamp(snapped, p.min, p.max)
+}
+
+fn format_num(v: f32) -> str {
+    if !std.f32.is_finite(v) { return "0" }
+    let rounded = std.f32.round(v)
+    if f32_abs(v - rounded) < 0.005f32 {
+        return "${rounded.to_i64()}"
+    }
+    let tenths = std.f32.round(v * 10.0f32)
+    if f32_abs(v * 10.0f32 - tenths) < 0.05f32 {
+        let scaled = tenths.to_i64()
+        let neg = scaled < 0i64
+        let mag = if neg { -scaled } else { scaled }
+        let sign = if neg { "-" } else { "" }
+        return "${sign}${mag / 10i64}.${mag % 10i64}"
+    }
+    let scaled = std.f32.round(v * 100.0f32).to_i64()
+    let neg = scaled < 0i64
+    let mag = if neg { -scaled } else { scaled }
+    let whole = mag / 100i64
+    let frac = mag % 100i64
+    let sign = if neg { "-" } else { "" }
+    if frac == 0i64 { "${sign}${whole}" }
+    else if frac % 10i64 == 0i64 { "${sign}${whole}.${frac / 10i64}" }
+    else if frac < 10i64 { "${sign}${whole}.0${frac}" }
+    else { "${sign}${whole}.${frac}" }
+}
+
+pub fn SliderProps.format_value(p: SliderProps, v: f32) -> str {
+    let base = format_num(v)
+    if p.unit.is_empty() { base } else { "${base}${p.unit}" }
+}
+
+pub fn SliderProps.readout(p: SliderProps) -> str {
+    if p.upper is .Some(high) {
+        "${p.format_value(p.value)} to ${p.format_value(high)}"
+    } else {
+        p.format_value(p.value)
+    }
+}
+
+pub fn SliderProps.update(mut p: SliderProps, ev: zrowui_ui.UiEvent) {
+    if ev.kind is .Layout {
+        if ev.target_id == "${p.id}-word" { p.words[0] = ev.box_x + ev.box_w }
+        else if ev.target_id == "${p.id}-number" { p.words[1] = ev.box_x }
+        else { p.width = ev.box_w }
+        return
+    }
+    if p.disabled || ev.cancelled || ev.kind is .PointerUp {
+        p.held_upper = .None
+        p.hover_value = .None
+        return
+    }
+    if ev.kind is .HoverEnd {
+        p.hover_value = .None
+        return
+    }
+    if p.max <= p.min || p.step <= 0.0f32 { return }
+    let high = p.upper ?? p.value
+    let upper = ev.target_id == "${p.id}-upper"
+    let v = if upper { high } else { p.value }
+    if ev.kind is .Hover {
+        if p.held_upper.is_some() || ev.box_w <= 0.0f32 || !std.f32.is_finite(ev.local_x) || !std.f32.is_finite(ev.box_w) {
+            return
+        }
+        let ratio = slider_ratio(p, ev)
+        p.hover_value = .Some(snap_value(p, p.min + (p.max - p.min) * ratio))
+        return
+    }
+    if ev.kind is .PointerDown || ev.kind is .PointerMove {
+        if ev.box_w <= 0.0f32 || !std.f32.is_finite(ev.local_x) || !std.f32.is_finite(ev.box_w) { return }
+        let ratio = slider_ratio(p, ev)
+        v = p.min + (p.max - p.min) * ratio
+        if ev.kind is .PointerDown {
+            p.held_upper = .Some(p.upper.is_some() && v > (p.value + high) * 0.5f32)
+            p.hover_value = .None
+        }
+        let .Some(held) = p.held_upper else {
+            if ev.kind is .PointerMove { p.hover_value = .Some(snap_value(p, v)) }
+            return
+        }
+        upper = held
+        p.hover_value = .None
+        if p.upper.is_some() {
+            let gap = slider_gap(p, ev.box_w)
+            v = if held { std.f32.max(v, std.f32.min(high, p.value + gap)) } else { std.f32.min(v, std.f32.max(p.value, high - gap)) }
+        }
+    } else {
+        let n = if ev.shift { 10.0f32 } else { 1.0f32 }
+        match ev.key {
+            "Home" => { upper = false; v = p.min }
+            "End" => { upper = p.upper.is_some(); v = p.max }
+            "PageUp" | "Shift+ArrowRight" | "Shift+ArrowUp" => { v = slider_step(p, v, 10.0f32) }
+            "PageDown" | "Shift+ArrowLeft" | "Shift+ArrowDown" => { v = slider_step(p, v, -10.0f32) }
+            "ArrowRight" | "ArrowUp" => { v = slider_step(p, v, n) }
+            "ArrowLeft" | "ArrowDown" => { v = slider_step(p, v, -n) }
+            _ => { return }
+        }
+    }
+    v = snap_value(p, v)
+    if upper { p.upper = .Some(std.f32.max(p.value, v)) }
+    else if p.upper.is_some() { p.value = std.f32.min(high, v) }
+    else { p.value = v }
+}
+
+const SLIDER_KEYS: [str; 12] = ["Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Shift+ArrowUp", "Shift+ArrowDown", "Shift+ArrowLeft", "Shift+ArrowRight"]
+
+/// The step values worth a dot: every stop, or the even steps while there are few enough to tell apart.
+fn slider_ticks(p: SliderProps) -> Vec<f32> {
+    if !p.stops.is_empty() { return p.stops.clone() }
+    if p.step <= 0.0f32 || p.max <= p.min { return [] }
+    let n = std.f32.round((p.max - p.min) / p.step)
+    if n < 2.0f32 || n > 40.0f32 { return [] }
+    [std.f32.min(p.max, p.min + i.to_f32() * p.step) for i in 0u64..(n.to_u64() + 1u64)]
+}
+
+fn slider_place(p: SliderProps, v: f32) -> f32 { std.f32.clamp((v - p.min) * 100.0f32 / std.f32.max(0.0001f32, p.max - p.min), 0.0f32, 100.0f32) }
+
+/// The value in an inverted bubble over `pct` of the track, or under it.
+fn slider_bubble<Msg>(k: Kit, id: str, label: str, pct: f32, top: f32, under: bool, held: bool) -> zrowui_ui.View<Msg> {
+    let tall = k.size.pair(.Caption).line_height + 8.0f32 * k.scale
+    let face = zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().flex_shrink(0.0f32).padding_xy(half(8.0f32 * k.scale), half(4.0f32 * k.scale))
+        .border_radius(k.popup_shape().bg).background_color(k.theme.inverse), [
+        zrowui_ui.text<Msg>(label, text_style(k, .Caption, k.theme.inverse_text).tabular_nums().no_wrap()),
+    ])
+    let enter = zrowui_engine.EnterMotion.fade().from_offset(0.0f32, if under { -4.0f32 } else { 4.0f32 })
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().position(.Absolute).left_pct(pct).top(if under { top } else { top - tall }).size(0.0f32, tall).justify_content(.Center).pointer_events(.None).z_index(10i32), [move face])
+        .with_key("scrub").with_test_id("$id-scrub").with_ax_label("").with_transition(spring(.Fast).only(zrowui_engine.MOTION_LOOK))
+        .with_enter(if held { enter } else { enter.after(100u16) }).with_exit(exit_for(.Fast))
+}
+
+fn slider_thumb<Msg: std.Clone>(k: Kit, p: SliderProps, upper: bool, style: zrowui_ui.Style, msg: Msg) -> zrowui_ui.View<Msg> {
+    let id = if upper { "${p.id}-upper" } else { "${p.id}-lower" }
+    let name = if p.upper.is_none() { p.label.clone() } else if upper { "${p.label} maximum" } else { "${p.label} minimum" }
+    let value = if upper { p.upper ?? p.value } else { p.value }
+    let v = zrowui_ui.box_view<Msg>(style, []).with_key(id).with_test_id(id).with_ax_label("$name, ${p.format_value(value)}")
+        .with_ax_role(zrowui_core_ax.role_id_from_name("slider").to_u16()).with_focusable(!p.disabled)
+    if !p.disabled { for i in 0u64..SLIDER_KEYS.len() { v = v.on_key(SLIDER_KEYS[i], msg.clone()) } }
+    v
+}
+
+fn slider_live<Msg: std.Clone>(p: SliderProps, move rail: zrowui_ui.View<Msg>, msg: Msg) -> zrowui_ui.View<Msg> {
+    let v = rail.with_test_id(p.id).with_role("group").with_ax_label(p.label).group("slider")
+    if p.disabled { return v }
+    v.merge_style(zrowui_ui.Style.new().cursor(.Pointer)).on_pointer_down(msg.clone()).on_pointer_move(msg.clone()).on_pointer_up(msg.clone())
+        .on_hover(msg.clone()).on_hover_end(msg.clone())
+}
+
+fn slider_knob_view<Msg: std.Clone>(k: Kit, p: SliderProps, msg: Msg) -> zrowui_ui.View<Msg> {
+    let a = slider_place(p, p.value)
+    let b = std.f32.max(a, slider_place(p, p.upper ?? p.value))
+    let start = if p.upper.is_some() { a } else { 0.0f32 }
+    let dragging = p.held_upper.is_some()
+    let active = !p.disabled && (dragging || p.hover_value.is_some())
+    let mid = k.size.control * 0.5f32
+    let bar = half(18.0f32 * k.scale)
+    let reach = bar * 0.5f32
+    let knob = half(16.0f32 * k.scale)
+    let gray = zrowui_ui.hex(if k.theme.dark { 0x525252u32 } else { 0xd4d4d4u32 })
+    // Bars are placed by per cent of the values and reach half their height past both ends, so a knob always sits in a round end.
+    let line = zrowui_ui.Style.new().position(.Absolute).top(mid - reach).height(bar).pointer_events(.None)
+    let pill = zrowui_ui.Style.new().position(.Absolute).left(-reach).right(-reach).top(0.0f32).bottom(0.0f32).border_radius(if k.shape.variant is .Sharp { 1.0f32 } else { reach })
+    let kids: Vec<zrowui_ui.View<Msg>> = [
+        zrowui_ui.box_view<Msg>(line.clone().left(0.0f32).right(0.0f32), [zrowui_ui.box_view<Msg>(pill.clone().border(1.0f32, k.theme.border), [])]).with_key("track"),
+    ]
+    if !p.disabled && !dragging {
+        if p.hover_value is .Some(hv) {
+            let at = slider_place(p, hv)
+            let from = if p.upper.is_some() && f32_abs(at - b) < f32_abs(at - a) { b } else { a }
+            if f32_abs(at - from) > 0.1f32 {
+                kids.push(zrowui_ui.box_view<Msg>(line.clone().left_pct(std.f32.min(from, at)).width_pct(f32_abs(at - from)), [
+                    zrowui_ui.box_view<Msg>(pill.clone().background_color(alpha_f(zrowui_ui.hex(if k.theme.dark { 0x525252u32 } else { 0xe5e5e5u32 }), 0.4f32)), []),
+                ]).with_key("preview").with_test_id("${p.id}-preview").with_transition(zrowui_engine.Transition.ease_out(150u16).only(zrowui_engine.MOTION_OPACITY))
+                    .with_enter(zrowui_engine.EnterMotion.fade()).with_exit(zrowui_engine.ExitMotion.fade(zrowui_engine.Transition.ease_out(150u16))))
+            }
+        }
+    }
+    let fill = zrowui_ui.box_view<Msg>(line.left_pct(start).width_pct(b - start), [
+        zrowui_ui.box_view<Msg>(pill.background_color(alpha_f(gray, if k.theme.dark { 0.8f32 } else { 0.5f32 })), []),
+    ]).with_key("fill").with_test_id("${p.id}-fill")
+    if !dragging { fill = fill.with_layout_transition(spring(.Moderate)) }
+    kids.push(move fill)
+    if p.show_steps {
+        let dot = half(4.0f32 * k.scale)
+        let ticks = slider_ticks(p)
+        for i in 0u64..ticks.len() {
+            let at = slider_place(p, ticks[i])
+            let covered = at >= start - 0.01f32 && at <= b + 0.01f32
+            kids.push(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).left_pct(at).top(mid - dot * 0.5f32).translate(-dot * 0.5f32, 0.0f32)
+                .size(dot, dot).border_radius(dot).background_color(alpha_f(k.theme.muted_foreground, 0.3f32)).opacity(if covered { 0.0f32 } else { 1.0f32 })
+                .scale(if active { 1.25f32 } else { 1.0f32 }).pointer_events(.None), []).with_key("step-$i").with_transition(spring(.Moderate)))
+        }
+    }
+    for i in 0u64..(if p.upper.is_some() { 2u64 } else { 1u64 }) {
+        let upper = i == 1u64
+        let held = p.held_upper == .Some(upper)
+        let style = zrowui_ui.Style.new().position(.Absolute).left_pct(if upper { b } else { a }).top(mid - knob * 0.5f32).translate(-knob * 0.5f32, 0.0f32)
+            .size(knob, knob).border_radius(if k.shape.variant is .Sharp { 1.0f32 } else { knob }).background_color(zrowui_ui.rgb(255u8, 255u8, 255u8))
+            .shadow(0.0f32, 1.0f32, 2.0f32, 0.0f32, zrowui_ui.rgba(0u8, 0u8, 0u8, 46u8)).z_index(if held { 4i32 } else { 3i32 })
+        let v = slider_thumb<Msg>(k, p, upper, style, msg).when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 3.0f32 * k.scale, k.theme.focus))
+        if !dragging { v = v.with_layout_transition(spring(.Moderate)) }
+        kids.push(move v)
+    }
+    if !p.disabled {
+        let shown: Option<f32> = if p.held_upper is .Some(up) { .Some(if up { p.upper ?? p.value } else { p.value }) } else { p.hover_value }
+        if shown is .Some(v) { kids.push(slider_bubble<Msg>(k, p.id, p.format_value(v), slider_place(p, v),
+            // A caption above the track must stay readable, so its bubble goes below.
+            if p.place is .Top { mid + knob * 0.5f32 + half(6.0f32 * k.scale) } else { mid - knob * 0.5f32 - half(6.0f32 * k.scale) }, p.place is .Top, dragging)) }
+    }
+    let rail = slider_live<Msg>(p, zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().height(k.size.control).flex_grow(1.0f32).flex_shrink(1.0f32).min_width(half(80.0f32 * k.scale)).margin_xy(half(10.0f32 * k.scale), 0.0f32), move kids), msg)
+    if p.place is .Tooltip { return rail }
+    let side = p.place is .Left || p.place is .Right
+    let caption = slider_caption<Msg>(k, p, active, side)
+    let style = zrowui_ui.Style.new()
+    let after = p.place is .Bottom || p.place is .Right
+    let parts: Vec<zrowui_ui.View<Msg>> = if after { [move rail, move caption] } else { [move caption, move rail] }
+    if side { zrowui_ui.row<Msg>(style.align_items(.Center).gap(k.size.gap), move parts) } else { zrowui_ui.col<Msg>(style, move parts) }
+}
+
+/// "Label: value". Beside the track it keeps the room of its longest value, so the track does not breathe while it moves.
+fn slider_caption<Msg>(k: Kit, p: SliderProps, active: bool, side: bool) -> zrowui_ui.View<Msg> {
+    let say = if p.show_value { "${p.label}: ${p.readout()}" } else { p.label.clone() }
+    let now = weight_label<Msg>(k, say, .Body, k.theme.muted_foreground, active)
+    if !side || !p.show_value { return now.merge_style(zrowui_ui.Style.new().align_self(if side { .Center } else { .Start })).with_test_id("${p.id}-value") }
+    let low = p.format_value(p.min)
+    let high = p.format_value(p.max)
+    let widest = if low.len() > high.len() { low } else { high }
+    let room = if p.upper.is_some() { "${p.label}: $widest to $widest" } else { "${p.label}: $widest" }
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().flex_shrink(0.0f32), [
+        zrowui_ui.text<Msg>(room, text_style(k, .Body, k.theme.muted_foreground).font_weight(WEIGHT_SEMIBOLD).no_wrap().opacity(0.0f32)).with_ax_label("").with_ax_role(0u16).with_key("room"),
+        now.merge_style(zrowui_ui.Style.new().position(.Absolute).left(0.0f32).top(0.0f32)).with_key("now"),
+    ]).with_test_id("${p.id}-value")
+}
+
+/// One state of the row as if it covered all of it: its background, its words, and the dots that are clear of them.
+fn slider_row_face<Msg: std.Clone>(k: Kit, p: SliderProps, measure: Option<Msg>, width: f32, bed: zrowui_core_tree.Color, dot_ink: zrowui_core_tree.Color, ink: zrowui_core_tree.Color, tall: f32) -> zrowui_ui.View<Msg> {
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    let end = half(12.0f32 * k.scale)
+    let pad = half(8.0f32 * k.scale)
+    if p.look is .Pips {
+        let dot = half(5.0f32 * k.scale)
+        let ticks = slider_ticks(p)
+        for i in 0u64..ticks.len() {
+            let x = end + (width - end * 2.0f32) * slider_place(p, ticks[i]) / 100.0f32
+            if f32_abs(ticks[i] - p.value) < 0.0001f32 { continue }
+            if x - dot < p.words[0] + pad || x + dot > p.words[1] + pad { continue }
+            kids.push(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).left(x - dot * 0.5f32).top((tall - dot) * 0.5f32).size(dot, dot).border_radius(dot).background_color(dot_ink), []))
+        }
+    }
+    let word = zrowui_ui.Style.new().height(tall - 2.0f32).align_items(.Center).padding_xy(pad, 0.0f32).flex_shrink(1.0f32).min_width(0.0f32)
+    let name = zrowui_ui.row<Msg>(word.clone(), [zrowui_ui.text<Msg>(p.label, text_style(k, .Body, ink).no_wrap().ellipsis()).with_transition(tween(.Fast))])
+    if measure.clone() is .Some(m) { name = name.with_test_id("${p.id}-word").on_layout(m.clone()) }
+    let words: Vec<zrowui_ui.View<Msg>> = [move name]
+    let number = zrowui_ui.row<Msg>(word.flex_shrink(0.0f32), if p.show_value { [zrowui_ui.text<Msg>(p.readout(), text_style(k, .Body, ink).tabular_nums().no_wrap()).with_transition(tween(.Fast))] } else { [] })
+    if measure.clone() is .Some(m) { number = number.with_test_id("${p.id}-number").on_layout(m.clone()) }
+    words.push(move number)
+    kids.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().position(.Absolute).left(pad).width(width - pad * 2.0f32).top(1.0f32).height(tall - 2.0f32).align_items(.Center).justify_content(.SpaceBetween), move words))
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).left(0.0f32).top(0.0f32).size(width, tall).background_color(bed), move kids)
+}
+
+/// Both rows draw their content twice, on the empty and on the filled ground, and the fill uncovers the second one.
+fn slider_row_view<Msg: std.Clone>(k: Kit, p: SliderProps, msg: Msg) -> zrowui_ui.View<Msg> {
+    let tall = half(k.scale * (if k.size.variant is .Compact { 28.0f32 } else { 32.0f32 }))
+    let width = p.width
+    let dragging = p.held_upper.is_some()
+    let active = !p.disabled && (dragging || p.hover_value.is_some())
+    let s = k.scale
+    let share = slider_place(p, p.value) / 100.0f32
+    let pips = p.look is .Pips
+    let edge = if share <= 0.0f32 { 0.0f32 } else if pips { share * width + (20.0f32 - 20.0f32 * share) * s } else { share * width }
+    let grip = if pips { share * width + (11.0f32 - 24.0f32 * share) * s } else { std.f32.max(share * width - 9.0f32 * s, 17.0f32 * s - 9.0f32 * s) }
+    let ink = if active { k.theme.foreground } else { k.theme.muted_foreground }
+    let ground = k.surface()
+    let filled = over(ground, k.theme.active)
+    let shape = zrowui_ui.Style.new().height(tall).border_radius(k.shape.bg)
+    let inner: Vec<zrowui_ui.View<Msg>> = []
+    if width > 0.0f32 {
+        inner.push(slider_row_face<Msg>(k, p, .Some(msg.clone()), width, ground, alpha_f(k.theme.muted_foreground, 0.3f32), ink, tall).with_key("empty"))
+        if !dragging && p.hover_value.is_some() && !p.disabled {
+            let at = slider_place(p, p.hover_value ?? p.value) / 100.0f32
+            let to = if pips { at * width + (20.0f32 - 20.0f32 * at) * s } else { at * width }
+            let gray = zrowui_ui.hex(if k.theme.dark { 0x525252u32 } else { 0xe5e5e5u32 })
+            if to > edge { inner.push(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).left(edge).width(to - edge).top(0.0f32).height(tall).background_color(alpha_f(gray, 0.4f32)).pointer_events(.None), [])
+                .with_key("preview").with_test_id("${p.id}-preview").with_transition(tween(.Fast)).with_enter(zrowui_engine.EnterMotion.fade()).with_exit(exit_for(.Fast))) }
+        }
+        let cover = zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).left(0.0f32).top(0.0f32).size(edge, tall).clip(true).pointer_events(.None), [
+            slider_row_face<Msg>(k, p, .None, width, filled, alpha_f(k.theme.foreground, 0.35f32), if active { ink } else { mix(ink, k.theme.foreground, 0.25f32) }, tall).with_ax_label(""),
+        ]).with_key("fill").with_test_id("${p.id}-fill")
+        if !dragging { cover = cover.with_transition(spring(.Fast)) }
+        inner.push(move cover)
+    }
+    let inset = half((if active { 7.0f32 } else { 8.0f32 }) * s)
+    let mark = zrowui_ui.Style.new().position(.Absolute).left(grip).top(inset).size(2.0f32, tall - inset * 2.0f32).border_radius(1.0f32)
+        .background_color(alpha_f(k.theme.foreground, if active { 0.5f32 } else { 0.25f32 }))
+    // At rest the grip does not strike through a word; the edge of the fill still marks the value there.
+    let pad = 8.0f32 * s
+    let covered = !active && (grip < p.words[0] + pad || (p.words[1] > 0.0f32 && grip + 2.0f32 > p.words[1] + pad))
+    if covered { mark = mark.opacity(0.0f32) }
+    let thumb = slider_thumb<Msg>(k, p, false, mark, msg).when(.FocusVisible, zrowui_ui.Style.new().opacity(1.0f32).background_color(k.theme.foreground))
+    if !dragging { thumb = thumb.with_transition(spring(.Fast)) }
+    inner.push(move thumb)
+    let kids: Vec<zrowui_ui.View<Msg>> = [
+        zrowui_ui.box_view<Msg>(shape.clone().clip(true), move inner).with_key("face"),
+        zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).inset(0.0f32).border_radius(k.shape.bg).border(1.0f32, k.theme.border).pointer_events(.None), [])
+            .with_key("edge").when_group("slider", .FocusWithin, zrowui_ui.Style.new()),
+    ]
+    if active {
+        let v = if dragging { p.value } else { p.hover_value ?? p.value }
+        let at = slider_place(p, v)
+        let inset_pct = if width > 0.0f32 && pips { (12.0f32 - 24.0f32 * at / 100.0f32) * s * 100.0f32 / width } else { 0.0f32 }
+        kids.push(slider_bubble<Msg>(k, p.id, p.format_value(v), at + inset_pct, -half(6.0f32 * s), false, dragging))
+    }
+    slider_live<Msg>(p, zrowui_ui.box_view<Msg>(shape, move kids).on_layout(msg.clone()), msg)
+}
+
+/// Give every message to `SliderProps.update` with its event. The two row looks hold one value; a range uses the knobs.
+pub fn slider<Msg: std.Clone>(k: Kit, p: SliderProps, msg: Msg) -> zrowui_ui.View<Msg> {
+    let v = if p.look is .Knob || p.upper.is_some() { slider_knob_view<Msg>(k, p, msg) } else { slider_row_view<Msg>(k, p, msg) }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().opacity(if p.disabled { 0.5f32 } else { 1.0f32 }), [move v])
+}

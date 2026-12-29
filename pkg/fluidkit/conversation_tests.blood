@@ -1,0 +1,57 @@
+namespace zrowui_fluidkit
+
+fn sample_questions() -> Vec<AskQuestion> {
+    [
+        AskQuestion.new("room", "Which room?", [AskOption.new("Attic"), AskOption.new("Studio")]).with_other(true),
+        AskQuestion.new("mics", "Which microphones?", [AskOption.new("Pair"), AskOption.new("Contact"), AskOption.new("Hydrophone")]).with_multiple(true),
+        AskQuestion.new("note", "Anything else?", []),
+    ]
+}
+
+test "the button of the message field follows the text and the reply" {
+    let idle = ComposerProps.new("c", "  ")
+    assert idle.action() == .Send && !idle.has_content()
+    assert idle.clone().with_streaming(true).action() == .Stop
+    assert ComposerProps.new("c", "Hi").with_streaming(true).action() == .Queue
+    assert ComposerProps.new("c", "").with_files([ChatMessageFile.new("f", "a.wav", "audio/wav")]).has_content()
+}
+
+test "the queue sends its front, gives a message back for editing and changes order" {
+    let q = MessageQueue.new([QueuedMessage.new("a", "First"), QueuedMessage.new("b", "Second"), QueuedMessage.new("c", "Third")])
+    let ev = zrowui_ui.UiEvent.empty()
+    let _ = q.update(.Shift("c", true), ev)
+    assert [m.id.clone() for m in q.items] == ["a", "c", "b"]
+    ev.drag_data = "b"
+    let _ = q.update(.Drop("a"), ev)
+    assert [m.id.clone() for m in q.items] == ["b", "a", "c"]
+    let _ = q.update(.Shift("b", true), ev)
+    let _ = q.update(.Shift("c", false), ev)
+    assert [m.id.clone() for m in q.items] == ["b", "a", "c"]
+    let .Some(.Edit(m)) = q.update(.Edit("a"), ev) else { assert false; return }
+    assert m.body == "First" && q.items.len() == 2u64
+    let .Some(front) = q.take_next() else { assert false; return }
+    assert front.id == "b"
+}
+
+test "questions: skip clears the answer, back returns to it" {
+    let q = sample_questions()
+    let f = AskFlow.new(3u64)
+    let ev = zrowui_ui.UiEvent.empty()
+    f.update(q, .Continue, ev)
+    assert f.step == 0u64
+    f.update(q, .Pick(0u64), ev)
+    f.update(q, .Back, ev)
+    assert f.step == 0u64 && f.answers[0u64].picked == [0u64]
+    f.update(q, .Skip, ev)
+    f.update(q, .Skip, ev)
+    assert f.step == 2u64 && f.answer_text(q, 0u64) == "Skipped"
+    f.update(q, .Go(0u64), ev)
+    f.update(q, .Go(2u64), ev)
+    assert f.step == 2u64
+    f.update(q, .Restart, ev)
+    assert f.step == 0u64 && !f.answers[0u64].skipped
+}
+
+test "elapsed time reads as seconds, then minutes" {
+    assert elapsed_label(1240u64) == "1.2s" && elapsed_label(12900u64) == "12s" && elapsed_label(65000u64) == "1:05"
+}

@@ -1,0 +1,465 @@
+namespace fluid_gallery
+
+pub struct ActionsState {
+    pub published: bool
+    pub pinned: bool
+    pub folder: bool
+    pub notice: bool
+    pub archived: bool
+    pub receipt: bool = false
+    pub shortlist: bool = false
+    pub toasts: zrowui_fluidkit.ToastQueue
+    pub receipt_id: u64 = 0u64
+    pub saving_ms: u64 = 0u64
+    pub clock_ms: u64 = 0u64
+    pub bold: bool = true
+    pub italic: bool = false
+    pub list: u64 = 0u64
+    pub plan: u64 = 1u64
+    pub tip: bool = true
+    pub fixed: bool = true
+    pub ask: zrowui_fluidkit.ConfirmationState = .Requested
+    pub reviewers: Vec<str>
+}
+
+pub fn ActionsState.new() -> ActionsState {
+    ActionsState { published: false, pinned: false, folder: false, notice: true, archived: false,
+        toasts: zrowui_fluidkit.ToastQueue.new(), reviewers: ["Maya", "Leo"] }
+}
+
+pub enum ActionsMsg {
+    Publish(bool), Pin, Folder(bool), Notice(bool), Archive(bool), Expire, Shortlist,
+    Save, Bold, Italic, Listing(u64), Plan(u64), Tip(bool), Fixed(bool), Ask(zrowui_fluidkit.ConfirmationState), Invite, Remove(u64),
+    Toast(zrowui_fluidkit.ToastMsg), Copied,
+}
+
+pub fn update_actions(mut s: ActionsState, move msg: ActionsMsg) {
+    match msg {
+        .Publish(v) => { s.published = v }
+        .Pin => { s.pinned = !s.pinned }
+        .Folder(v) => { s.folder = v }
+        .Notice(v) => { s.notice = v }
+        .Archive(v) => {
+            s.archived = v
+            s.receipt = v
+            s.toasts.dismiss(s.receipt_id)
+            if v { s.receipt_id = s.toasts.push(zrowui_fluidkit.Toast.new("Recording archived").with_action("Undo").with_shortcut(["⌘", "Z"])) }
+        }
+        .Expire => { s.receipt = false; s.toasts.dismiss(s.receipt_id) }
+        .Shortlist => s.shortlist = !s.shortlist
+        .Save => { s.saving_ms = 1400u64 }
+        .Bold => { s.bold = !s.bold }
+        .Italic => { s.italic = !s.italic }
+        .Listing(i) => { s.list = i }
+        .Plan(i) => { s.plan = i }
+        .Tip(v) => { s.tip = v }
+        .Fixed(v) => { s.fixed = v }
+        .Ask(v) => { s.ask = v }
+        .Invite => { s.reviewers = ["Maya", "Leo", "Noor", "Sam"] }
+        .Remove(i) => { if i < s.reviewers.len() { let _ = try s.reviewers.remove(i) } }
+        .Copied => { let _ = s.toasts.push(zrowui_fluidkit.Toast.new("Link copied").with_tone(.Success)) }
+        .Toast(m) => {
+            if s.toasts.update(m) is .Some(t) { if t.id == s.receipt_id { s.archived = false; s.receipt = false } }
+        }
+    }
+}
+
+pub fn actions_wants_tick(s: ActionsState) -> bool { s.saving_ms > 0u64 || s.toasts.wants_tick() }
+
+/// The clock of the toasts and of the save button. Call it while `actions_wants_tick`; true asks for a repaint.
+pub fn actions_tick(mut s: ActionsState, now_ms: u64) -> bool {
+    let passed = if s.clock_ms == 0u64 || now_ms < s.clock_ms { 0u64 } else { now_ms - s.clock_ms }
+    let changed = s.toasts.tick(now_ms)
+    if changed && s.receipt {
+        s.receipt = false
+        for i in 0u64..s.toasts.toasts.len() { if s.toasts.toasts[i].id == s.receipt_id { s.receipt = true } }
+    }
+    if s.saving_ms > 0u64 {
+        if s.saving_ms > passed { s.saving_ms -= passed }
+        else { s.saving_ms = 0u64; let _ = s.toasts.push(zrowui_fluidkit.Toast.new("Draft saved").with_tone(.Success)); changed = true }
+    }
+    s.clock_ms = if actions_wants_tick(s) { now_ms } else { 0u64 }
+    changed
+}
+
+fn actions_toast(move m: zrowui_fluidkit.ToastMsg) -> Msg { .Actions(.Toast(move m)) }
+
+fn actions_row(k: zrowui_fluidkit.Kit) -> zrowui_ui.Style {
+    zrowui_ui.Style.new().align_items(.Center).flex_wrap(.Wrap).gap(k.size.gap)
+}
+
+fn actions_line(k: zrowui_fluidkit.Kit, move kids: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> { zrowui_fluidkit.control_row<Msg>(k, 8.0f32, move kids) }
+
+/// A name on the left and examples on the right; the name goes above them on a phone.
+fn specimen(k: zrowui_fluidkit.Kit, name: str, move kids: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    let title = zrowui_fluidkit.text<Msg>(k, name, .Caption, k.theme.muted_foreground)
+        .merge_style(zrowui_ui.Style.new().width(112.0f32 * k.scale).flex_shrink(0.0f32)).below(520.0f32, zrowui_ui.Style.new().width_pct(100.0f32))
+    let row = zrowui_fluidkit.control_row<Msg>(k, 8.0f32, move kids).merge_style(zrowui_ui.Style.new().min_width(0.0f32).flex_grow(1.0f32).flex_shrink(1.0f32).flex_basis(0.0f32))
+        .below(520.0f32, zrowui_ui.Style.new().flex_basis_pct(100.0f32))
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).col_gap(16.0f32).row_gap(8.0f32), [move title, move row])
+        .below(520.0f32, zrowui_ui.Style.new().flex_wrap(.Wrap))
+}
+
+fn specimens(k: zrowui_fluidkit.Kit, move rows: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(half_gap(k)), move rows).container()
+}
+
+fn half_gap(k: zrowui_fluidkit.Kit) -> f32 { zrowui_fluidkit.half(14.0f32 * k.scale) }
+
+/// Two halves side by side while there is room for both.
+fn actions_pair(k: zrowui_fluidkit.Kit, move a: zrowui_ui.View<Msg>, move b: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    let one = zrowui_ui.Style.new().grid_cols(1u32)
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new(), [
+        zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().grid_cols(2u32).gap(24.0f32), [a.merge_style(zrowui_ui.Style.new().min_width(0.0f32)), b.merge_style(zrowui_ui.Style.new().min_width(0.0f32))])
+            .below(560.0f32 * k.scale, one),
+    ]).container()
+}
+
+fn actions_caption(k: zrowui_fluidkit.Kit, name: str, move v: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(8.0f32), [zrowui_fluidkit.text<Msg>(k, name, .Caption, k.theme.muted_foreground), move v])
+}
+
+fn actions_editor(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let live = s.actions.published
+    let status = if live { zrowui_fluidkit.BadgeProps.new("Public").with_tone(.Green) } else { zrowui_fluidkit.BadgeProps.new("Draft").with_tone(.Amber) }
+    let small = k.with_size(.Compact)
+    let tools: Vec<zrowui_fluidkit.ToolItem<Msg>> = [
+        zrowui_fluidkit.ToolItem.toggle<Msg>("tool-bold", "Bold", .Bold, s.actions.bold, .Actions(.Bold)).with_shortcut(["⌘", "B"]),
+        zrowui_fluidkit.ToolItem.toggle<Msg>("tool-italic", "Italic", .Italic, s.actions.italic, .Actions(.Italic)).with_shortcut(["⌘", "I"]),
+        zrowui_fluidkit.ToolItem.separator<Msg>(),
+        zrowui_fluidkit.ToolItem.choice<Msg>("tool-bullets", "Bulleted list", .List, s.actions.list == 0u64, .Actions(.Listing(0u64))),
+        zrowui_fluidkit.ToolItem.choice<Msg>("tool-numbers", "Numbered list", .ListOrdered, s.actions.list == 1u64, .Actions(.Listing(1u64))),
+        zrowui_fluidkit.ToolItem.separator<Msg>(),
+        zrowui_fluidkit.ToolItem.button<Msg>("tool-link", "Copy link", .Link, .Actions(.Copied)).with_shortcut(["⌘", "L"]),
+    ]
+    let head = zrowui_ui.beside<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(k.size.gap), 200.0f32 * k.scale,
+        zrowui_ui.row<Msg>(actions_row(k), [
+            zrowui_ui.text<Msg>("Version 2.4", zrowui_fluidkit.text_style(k, .Subtitle, k.theme.foreground).font_weight(zrowui_fluidkit.WEIGHT_SEMIBOLD)),
+            zrowui_fluidkit.badge<Msg>(small, status.with_variant(.Dot)),
+        ]),
+        actions_line(k, [
+            zrowui_fluidkit.icon_button<Msg>(k, if s.actions.pinned { "Unpin" } else { "Pin" }, .Pin, .Default, .Actions(.Pin)).with_test_id("actions-pin"),
+            zrowui_fluidkit.icon_button<Msg>(k, "Copy link", .Link, .Default, .Actions(.Copied)),
+        ]))
+    let notes = ["Search finds words inside images.", "Recordings open twice as fast.", "Shared folders keep their order."]
+    let lines: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..notes.len() {
+        let face = zrowui_fluidkit.text_style(k, .Body, k.theme.foreground).font_weight(if s.actions.bold && i == 0u64 { zrowui_fluidkit.WEIGHT_SEMIBOLD } else { 400u16 })
+        if s.actions.italic && i == 0u64 { face = face.italic() }
+        let mark = if s.actions.list == 0u64 { "•" } else { "${i + 1u64}." }
+        lines.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(8.0f32), [
+            zrowui_ui.text<Msg>(mark, zrowui_fluidkit.text_style(k, .Body, k.theme.muted_foreground).width(14.0f32 * k.scale)), zrowui_ui.text<Msg>(notes[i], face.flex_shrink(1.0f32)),
+        ]))
+    }
+    let save = zrowui_fluidkit.ButtonProps.new("Save draft").with_variant(.Tertiary).with_loading(s.actions.saving_ms > 0u64)
+    let publish = if live { zrowui_fluidkit.ButtonProps.new("Unpublish").with_variant(.Secondary) } else { zrowui_fluidkit.ButtonProps.new("Publish").with_icon(.ArrowUp) }
+    let foot = zrowui_ui.row<Msg>(actions_row(k).justify_content(.End), [
+        zrowui_fluidkit.button<Msg>(k, save, .Actions(.Save)).with_test_id("actions-save"),
+        zrowui_fluidkit.button<Msg>(k, publish, .Actions(.Publish(!live))).with_test_id("actions-publish"),
+    ])
+    zrowui_fluidkit.card_frame<Msg>(k, [
+        move head,
+        zrowui_fluidkit.tool_strip<Msg>(small, zrowui_fluidkit.ToolbarProps.new<Msg>("actions-tools", "Formatting").with_ghost(true).with_hover(s.choices.hot, .Choices(.Hover)), tools),
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(4.0f32), move lines),
+        move foot,
+    ])
+}
+
+pub fn actions_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let small = k.with_size(.Compact)
+    let large = k.with_size(.Default)
+    let variants: Vec<zrowui_fluidkit.ButtonVariant> = [.Primary, .Secondary, .Tertiary, .Ghost, .Destructive]
+    let names = ["Primary", "Secondary", "Tertiary", "Ghost", "Destructive"]
+    let words = ["Publish", "Schedule", "Preview", "Skip", "Delete"]
+    let glyphs: Vec<zrowui_fluidkit.IconName> = [.ArrowUp, .Clock, .Eye, .ArrowRight, .Trash]
+    let kinds: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..variants.len() {
+        let p = zrowui_fluidkit.ButtonProps.new(words[i]).with_variant(variants[i])
+        kinds.push(specimen(k, names[i], [
+            zrowui_fluidkit.button<Msg>(k, p.clone(), .Actions(.Copied)),
+            zrowui_fluidkit.button<Msg>(k, p.clone().with_icon(glyphs[i]), .Actions(.Copied)),
+            zrowui_fluidkit.button<Msg>(k, p.clone().with_active(true), .Actions(.Copied)),
+            zrowui_fluidkit.button<Msg>(k, p.clone().with_loading(true), .Actions(.Copied)),
+            zrowui_fluidkit.button<Msg>(k, p.with_disabled(true), .Actions(.Copied)),
+        ]))
+    }
+    let tones: Vec<zrowui_fluidkit.BadgeTone> = [.Gray, .Red, .Orange, .Amber, .Yellow, .Lime, .Green, .Emerald, .Teal, .Cyan, .Sky, .Blue, .Indigo, .Violet, .Purple, .Fuchsia, .Pink, .Rose]
+    let tone_names = ["Gray", "Red", "Orange", "Amber", "Yellow", "Lime", "Green", "Emerald", "Teal", "Cyan", "Sky", "Blue", "Indigo", "Violet", "Purple", "Fuchsia", "Pink", "Rose"]
+    let badge = zrowui_fluidkit.BadgeProps.new("Active").with_tone(.Green)
+    let people: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..s.actions.reviewers.len() {
+        people.push(zrowui_fluidkit.removable_badge<Msg>(k, zrowui_fluidkit.BadgeProps.new(s.actions.reviewers[i]), .Actions(.Remove(i))).with_key(s.actions.reviewers[i]))
+    }
+    if s.actions.reviewers.len() < 4u64 { people.push(zrowui_fluidkit.button<Msg>(small, zrowui_fluidkit.ButtonProps.new("Add everyone").with_icon(.Plus).with_variant(.Ghost), .Actions(.Invite))) }
+    let word = zrowui_fluidkit.ButtonProps.new("Continue")
+    stack([
+        bare_section(k, "Release notes", "Buttons, a toolbar and a status badge at work. Press Save draft to see it load.", actions_editor(k, s)),
+        section(k, "Variants", "Each one at rest, with an icon, held open, loading and disabled.", specimens(k, move kinds)),
+        section(k, "Sizes and content", "", specimens(k, [
+            specimen(k, "Default", [
+                zrowui_fluidkit.button<Msg>(large, word.clone(), .Actions(.Copied)),
+                zrowui_fluidkit.button<Msg>(large, word.clone().with_icon_end(.ArrowRight).with_variant(.Secondary), .Actions(.Copied)),
+                zrowui_fluidkit.button<Msg>(large, zrowui_fluidkit.ButtonProps.new("Send").with_shortcut(["⌘", "↵"]), .Actions(.Copied)),
+                zrowui_fluidkit.button<Msg>(large, zrowui_fluidkit.ButtonProps.new("Search").with_variant(.Tertiary).with_shortcut(["⌘", "K"]), .Actions(.Copied)),
+            ]),
+            specimen(k, "Compact", [
+                zrowui_fluidkit.button<Msg>(small, word.clone(), .Actions(.Copied)),
+                zrowui_fluidkit.button<Msg>(small, word.clone().with_icon_end(.ArrowRight).with_variant(.Secondary), .Actions(.Copied)),
+                zrowui_fluidkit.button<Msg>(small, zrowui_fluidkit.ButtonProps.new("Send").with_shortcut(["⌘", "↵"]), .Actions(.Copied)),
+                zrowui_fluidkit.button<Msg>(small, zrowui_fluidkit.ButtonProps.new("Search").with_variant(.Tertiary).with_shortcut(["⌘", "K"]), .Actions(.Copied)),
+            ]),
+            specimen(k, "Icon only", [
+                zrowui_fluidkit.icon_button<Msg>(k, "Settings, extra small", .Settings, .Xs, .Actions(.Copied)),
+                zrowui_fluidkit.icon_button<Msg>(k, "Settings", .Settings, .Default, .Actions(.Copied)),
+                zrowui_fluidkit.icon_button<Msg>(k, "Settings, small", .Settings, .Sm, .Actions(.Copied)),
+                zrowui_fluidkit.icon_button_with<Msg>(k, zrowui_fluidkit.ButtonProps.new("Add").with_icon(.Plus).with_tooltip("Add"), .Sm, .Actions(.Copied)),
+                zrowui_fluidkit.icon_button_with<Msg>(k, zrowui_fluidkit.ButtonProps.new("Filter").with_icon(.Filter).with_variant(.Secondary).with_tooltip("Filter"), .Sm, .Actions(.Copied)),
+                zrowui_fluidkit.icon_button_with<Msg>(k, zrowui_fluidkit.ButtonProps.new("Download").with_icon(.Download).with_variant(.Tertiary).with_tooltip("Download"), .Sm, .Actions(.Copied)),
+                zrowui_fluidkit.icon_button_with<Msg>(k, zrowui_fluidkit.ButtonProps.new("Saving").with_icon(.Check).with_variant(.Secondary).with_loading(true), .Sm, .Actions(.Copied)),
+            ]),
+            specimen(k, "Full width", [zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new("Create account").with_full_width(true), .Actions(.Copied))]),
+        ])),
+        bare_section(k, "Toolbars", "One Tab stop each. Arrows move between the tools.", actions_line(k, [
+            zrowui_fluidkit.tool_strip<Msg>(k, zrowui_fluidkit.ToolbarProps.new<Msg>("actions-document", "Document").with_hover(s.choices.hot, .Choices(.Hover)), [
+                zrowui_fluidkit.ToolItem.word<Msg>("doc-edit", "Edit", .Actions(.Copied)).with_icon(.Pencil),
+                zrowui_fluidkit.ToolItem.word<Msg>("doc-share", "Share", .Actions(.Copied)).with_shortcut(["⌘", "S"]),
+                zrowui_fluidkit.ToolItem.separator<Msg>(),
+                zrowui_fluidkit.ToolItem.toggle<Msg>("doc-bold", "Bold", .Bold, s.actions.bold, .Actions(.Bold)),
+                zrowui_fluidkit.ToolItem.toggle<Msg>("doc-italic", "Italic", .Italic, s.actions.italic, .Actions(.Italic)),
+                zrowui_fluidkit.ToolItem.button<Msg>("doc-reply", "Reply", .Reply, .Actions(.Copied)).with_disabled(true),
+            ]),
+        ])),
+        section(k, "Badges", "Eighteen hues, three styles and two sizes.", specimens(k, [
+            specimen(k, "Solid", [zrowui_fluidkit.badge<Msg>(k, zrowui_fluidkit.BadgeProps.new(tone_names[i]).with_tone(tones[i])) for i in 0u64..tones.len()]),
+            specimen(k, "Dot", [zrowui_fluidkit.badge<Msg>(k, zrowui_fluidkit.BadgeProps.new(tone_names[i]).with_tone(tones[i]).with_variant(.Dot)) for i in 0u64..9u64]),
+            specimen(k, "Ghost", [
+                zrowui_fluidkit.badge<Msg>(k, zrowui_fluidkit.BadgeProps.new("Online").with_tone(.Green).with_variant(.Ghost)),
+                zrowui_fluidkit.badge<Msg>(k, zrowui_fluidkit.BadgeProps.new("Away").with_tone(.Amber).with_variant(.Ghost)),
+                zrowui_fluidkit.badge<Msg>(k, zrowui_fluidkit.BadgeProps.new("Offline").with_tone(.Gray).with_variant(.Ghost)),
+            ]),
+            specimen(k, "Compact", [
+                zrowui_fluidkit.badge<Msg>(small, badge.clone()), zrowui_fluidkit.badge<Msg>(small, badge.clone().with_variant(.Dot)),
+                zrowui_fluidkit.badge<Msg>(small, badge.clone().with_variant(.Ghost)), zrowui_fluidkit.badge<Msg>(small, badge.clone().with_icon(.Check)),
+            ]),
+            specimen(k, "Removable", move people),
+        ])),
+        section(k, "Chips and keys", "", specimens(k, [
+            specimen(k, "Chips", [
+                zrowui_fluidkit.chip<Msg>(k, zrowui_fluidkit.ChipProps.new("Pinned").with_icon(.Pin).with_tone(.Blue).with_selected(s.actions.pinned), .Some(.Actions(.Pin)), .None),
+                zrowui_fluidkit.chip<Msg>(k, zrowui_fluidkit.ChipProps.new("Interviews").with_tone(.Purple), .Some(.Actions(.Copied)), .None),
+                zrowui_fluidkit.chip<Msg>(k, zrowui_fluidkit.ChipProps.new("Archived").with_disabled(true), .Some(.Actions(.Copied)), .None),
+            ]),
+            specimen(k, "Keys", [
+                zrowui_fluidkit.key_caps<Msg>(k, zrowui_fluidkit.shortcut_caps("mod+shift+p", true), false),
+                zrowui_fluidkit.key_caps<Msg>(k, zrowui_fluidkit.shortcut_caps("mod+shift+p", false), false),
+                zrowui_fluidkit.kbd<Msg>(k, "Esc", .Filled), zrowui_fluidkit.kbd<Msg>(k, "P", .Plain),
+            ]),
+        ])),
+    ]).on_key("P", .Actions(.Pin))
+}
+
+fn cover(k: zrowui_fluidkit.Kit, from: u32, to: u32, name: zrowui_fluidkit.IconName) -> zrowui_ui.View<Msg> {
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().align_items(.Center).justify_content(.Center)
+        .background_gradient([0.0f32, 0.0f32], [1.0f32, 1.0f32], [zrowui_ui.GradientStop.at(zrowui_ui.hex(from), 0.0f32), zrowui_ui.GradientStop.at(zrowui_ui.hex(to), 1.0f32)]), [
+        zrowui_fluidkit.icon<Msg>(name, 28.0f32 * k.scale, zrowui_ui.rgba(255u8, 255u8, 255u8, 230u8)),
+    ])
+}
+
+fn cards_props(s: State, id: str, label: str) -> zrowui_fluidkit.CardGroupProps<Msg> {
+    zrowui_fluidkit.CardGroupProps.new<Msg>(id, label).with_hover(s.choices.hot, .Choices(.Hover))
+}
+
+fn cards_trail(k: zrowui_fluidkit.Kit, s: State, open: bool) -> zrowui_ui.View<Msg> {
+    let names = ["Home", "Projects", "Research", "2026", "Field work", "Interviews", "Train notes"]
+    let glyphs: Vec<zrowui_fluidkit.IconName> = [.Inbox, .Folder, .BookOpen, .Calendar, .Folder, .Users, .FileText]
+    let steps: Vec<zrowui_fluidkit.Crumb<Msg>> = []
+    for i in 0u64..names.len() {
+        let c = zrowui_fluidkit.Crumb.new<Msg>(if open { "open-$i" } else { "trail-$i" }, names[i]).with_icon(glyphs[i])
+        steps.push(if i + 1u64 < names.len() { c.with_press(.Actions(.Copied)) } else { c })
+    }
+    if open { zrowui_fluidkit.breadcrumb_trail<Msg>(k, "cards-open", s.choices.open_trail, steps, "chevron", choices_open_trail) }
+    else { zrowui_fluidkit.breadcrumb_trail<Msg>(k, "cards-trail", s.choices.trail, steps, "chevron", choices_trail) }
+}
+
+pub fn cards_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let folder = s.actions.folder
+    let labels: Vec<str> = if folder { ["Studio"] } else { ["Studio", "Research"] }
+    let items: Vec<zrowui_fluidkit.CardItem<Msg>> = if folder {
+        [zrowui_fluidkit.CardItem.new<Msg>("actions-card", "Research", "Two recordings and a set of notes").with_media(.Folder).with_press(.Actions(.Folder(false)))]
+    } else {
+        [zrowui_fluidkit.CardItem.new<Msg>("actions-card", "Interview notes", "Eight conversations about reading on the train.")
+            .with_media(.FileText).with_selected(s.actions.pinned).with_press(.Actions(.Pin)),
+        zrowui_fluidkit.CardItem.new<Msg>("actions-shortlist", "Field recordings", "Platform announcements, voices and room tone.")
+            .with_media(.Folder).with_selected(s.actions.shortlist).with_press(.Actions(.Shortlist))]
+    }
+    let access = if s.actions.published { "Anyone with the link can read these notes." } else { "Only your team can read these notes." }
+    let share = zrowui_fluidkit.button<Msg>(k.with_size(.Compact),
+        zrowui_fluidkit.ButtonProps.new(if s.actions.published { "Make private" } else { "Publish" }).with_variant(.Secondary),
+        .Actions(.Publish(!s.actions.published))).with_test_id("cards-share")
+    let library = zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(12.0f32), [
+        zrowui_fluidkit.breadcrumb<Msg>(k, labels, [.Actions(.Folder(true))]),
+        zrowui_fluidkit.cards<Msg>(k, cards_props(s, "cards-library", "Research").with_inline(true).with_outlined(true), move items),
+        zrowui_fluidkit.card_frame<Msg>(k, [zrowui_fluidkit.card_header<Msg>(k, "Sharing", access, [move share])]),
+    ])
+    let plans = ["Personal", "Studio", "Company"]
+    let prices = ["One person, five projects.", "Up to twelve people, shared folders.", "Any size, single sign-on."]
+    let signs: Vec<zrowui_fluidkit.IconName> = [.User, .Users, .LayoutGrid]
+    let tiles = [zrowui_fluidkit.CardItem.new<Msg>("cards-plan-$i", plans[i], prices[i]).with_media(signs[i]).with_selected(s.actions.plan == i).with_press(.Actions(.Plan(i))) for i in 0u64..plans.len()]
+    let grid: Vec<zrowui_fluidkit.CardItem<Msg>> = [
+        zrowui_fluidkit.CardItem.new<Msg>("cards-grid-0", "Transcripts", "Every word of a recording, ready to search.").with_media(.FileText).with_press(.Actions(.Copied)),
+        zrowui_fluidkit.CardItem.new<Msg>("cards-grid-1", "Highlights", "Quotes your team marked this week.").with_media(.Star).with_press(.Actions(.Copied)),
+        zrowui_fluidkit.CardItem.new<Msg>("cards-grid-2", "Calendar", "Sessions booked for the next month.").with_media(.Calendar).with_press(.Actions(.Copied)),
+        zrowui_fluidkit.CardItem.new<Msg>("cards-grid-3", "Billing", "Only an owner can open this.").with_media(.Lock).with_press(.Actions(.Copied)).with_disabled(true),
+    ]
+    let shows: Vec<zrowui_fluidkit.CardItem<Msg>> = [
+        zrowui_fluidkit.CardItem.new<Msg>("cards-show-0", "Night trains", "Twelve sleepers, one microphone.").with_image(cover(k, 0x334155u32, 0x6366f1u32, .Moon))
+            .with_footer([zrowui_fluidkit.card_button<Msg>(k, "cards-listen", "Listen", .Primary, false, .Actions(.Copied)), zrowui_fluidkit.card_button<Msg>(k, "cards-notes", "Notes", .Ghost, false, .Actions(.Copied))]),
+        zrowui_fluidkit.CardItem.new<Msg>("cards-show-1", "Morning market", "Voices and crates before sunrise.").with_image(cover(k, 0xb45309u32, 0xf59e0bu32, .Sun))
+            .with_footer([zrowui_fluidkit.card_button<Msg>(k, "cards-listen-2", "Listen", .Secondary, false, .Actions(.Copied)), zrowui_fluidkit.card_button<Msg>(k, "cards-site", "Website", .Link, true, .Actions(.Copied))]),
+    ]
+    let tips: Vec<zrowui_fluidkit.CardItem<Msg>> = []
+    if s.actions.tip {
+        tips.push(zrowui_fluidkit.CardItem.new<Msg>("cards-tip", "Record on two devices", "Fluid lines up both tracks and keeps the clearer one.")
+            .with_media(.Lightbulb).with_accent(true).with_dismiss(.Actions(.Tip(false)))
+            .with_footer([zrowui_fluidkit.card_button<Msg>(k, "cards-how", "See how", .Secondary, true, .Actions(.Copied))]))
+    }
+    tips.push(zrowui_fluidkit.CardItem.new<Msg>("cards-team", "Studio plan", "Everything a small team needs.").with_media(.Users)
+        .with_body([
+            zrowui_fluidkit.card_feature<Msg>(k, .Folder, "Shared folders", "Everyone sees the same order."),
+            zrowui_fluidkit.card_feature<Msg>(k, .Search, "Search in audio", "Find a word across every recording."),
+            zrowui_fluidkit.card_feature<Msg>(k, .Lock, "Private links", "They stop working when you say so."),
+        ]).with_footer([zrowui_fluidkit.card_button<Msg>(k, "cards-upgrade", "Upgrade", .Primary, false, .Actions(.Copied))]))
+    let sites = ["Design", "Research", "Marketing"]
+    let site_items = [zrowui_fluidkit.MenuItem.new("site-$i", sites[i]).with_icon(.Folder).with_checked(s.choices.site == i) for i in 0u64..sites.len()]
+    let step = zrowui_ui.box_view<Msg>(zrowui_ui.Style.new(), [
+        zrowui_fluidkit.breadcrumb_trail<Msg>(k, "cards-step", s.choices.step_trail, [
+            zrowui_fluidkit.Crumb.new<Msg>("step-home", "Studio").with_press(.Actions(.Copied)),
+            zrowui_fluidkit.Crumb.new<Msg>("step-site", sites[s.choices.site]).with_menu(s.choices.site_menu.open).with_press(.Choices(.Site(if s.choices.site_menu.open { .Close } else { .Open(.First) }))),
+            zrowui_fluidkit.Crumb.new<Msg>("step-page", "Roadmap"),
+        ], "chevron", choices_step_trail),
+        zrowui_fluidkit.breadcrumb_menu<Msg>(k, zrowui_fluidkit.MenuProps.new("step-site", "Team", site_items, s.choices.site_menu).with_width(200.0f32), choices_site),
+    ])
+    let slash = zrowui_fluidkit.breadcrumb_trail<Msg>(k, "cards-slash", s.choices.slash_trail, [
+        zrowui_fluidkit.Crumb.new<Msg>("slash-0", "Docs").with_press(.Actions(.Copied)),
+        zrowui_fluidkit.Crumb.new<Msg>("slash-1", "Quarterly interview schedule by region").with_press(.Actions(.Copied)),
+        zrowui_fluidkit.Crumb.new<Msg>("slash-2", "Summary"),
+    ], "/", choices_slash_trail)
+    let narrow = zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().width(380.0f32 * k.scale).max_width_pct(100.0f32), [cards_trail(k, s, false)])
+    stack([
+        bare_section(k, "Research", "Select a card to pin it. Choose Studio to see the parent folder.", move library),
+        bare_section(k, "Plans", "Tiles of their own, and one is chosen.", zrowui_fluidkit.cards<Msg>(k, cards_props(s, "cards-plans", "Plan").with_columns(3u16).with_separated(true).with_outlined(true), move tiles)),
+        bare_section(k, "Grid", "One block with hairlines. The highlight follows the pointer in both directions.", zrowui_fluidkit.cards<Msg>(k, cards_props(s, "cards-grid", "Workspace").with_columns(2u16).with_outlined(true), move grid)),
+        bare_section(k, "Pictures and actions", "", zrowui_fluidkit.cards<Msg>(k, cards_props(s, "cards-shows", "Episodes").with_columns(2u16).with_separated(true).with_outlined(true), move shows)),
+        bare_section(k, "Tips and features", "", zrowui_fluidkit.cards<Msg>(k, cards_props(s, "cards-tips", "Suggestions").with_columns(2u16).with_separated(true).with_outlined(true), move tips)),
+        section(k, "Breadcrumbs", "A long trail folds its middle, a step can open a menu, and a long name is cut.", specimens(k, [
+            specimen(k, "Full width", [cards_trail(k, s, true).merge_style(zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(0.0f32))]),
+            specimen(k, "Narrow", [move narrow]),
+            specimen(k, "Menu on a step", [move step]),
+            specimen(k, "Slash", [slash.merge_style(zrowui_ui.Style.new().max_width_pct(100.0f32))]),
+        ])),
+    ])
+}
+
+fn feedback_track(k: zrowui_fluidkit.Kit, title: str, day: str, length: str) -> zrowui_ui.View<Msg> {
+    let quiet = zrowui_fluidkit.text_style(k, .Body, k.theme.muted_foreground).tabular_nums().no_wrap()
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(36.0f32 * k.scale).align_items(.Center).gap(k.size.px).border_top(1.0f32, k.theme.border), [
+        zrowui_ui.text<Msg>(title, zrowui_fluidkit.text_style(k, .Body, k.theme.foreground).no_wrap().ellipsis().flex_grow(1.0f32).flex_shrink(1.0f32).min_width(0.0f32)),
+        zrowui_ui.text<Msg>(day, quiet.clone()), zrowui_ui.row<Msg>(zrowui_ui.Style.new().width(44.0f32 * k.scale).justify_content(.End), [zrowui_ui.text<Msg>(length, quiet)]),
+    ])
+}
+
+pub fn feedback_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let archived = s.actions.archived
+    let rows = zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(4.0f32), [
+        zrowui_fluidkit.card_header<Msg>(k, if archived { "Recording in the archive" } else { "Interview with Maya" },
+            if archived { "It is kept there for thirty days." } else { "42 minutes, recorded this morning." }, [
+            if archived {
+                zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new("Restore").with_icon(.RotateCcw).with_variant(.Secondary), .Actions(.Archive(false))).with_test_id("actions-restore").with_key("restore")
+            } else {
+                zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new("Archive").with_icon(.Archive).with_variant(.Destructive), .Actions(.Archive(true))).with_test_id("actions-archive").with_key("archive")
+            },
+            zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new("Copy link").with_variant(.Tertiary), .Actions(.Copied)).with_test_id("actions-copy").with_key("copy"),
+        ]),
+        zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().height(8.0f32), []),
+        feedback_track(k, "Interview with Leo", "Monday", "18 min"), feedback_track(k, "Platform announcements", "Sunday", "7 min"), feedback_track(k, "Room tone, carriage 4", "Sunday", "2 min"),
+    ])
+    let stage = zrowui_fluidkit.card_frame<Msg>(k, [move rows,
+        zrowui_fluidkit.toast_stack<Msg>(k, s.actions.toasts, actions_toast)])
+    let states: Vec<zrowui_fluidkit.BannerStatus> = [.Neutral, .Info, .Success, .Warning, .Error]
+    let titles = ["New rooms are open", "Update tonight at 22:00", "Transcript is ready", "Storage is almost full", "Upload stopped"]
+    let bodies = ["Two quiet rooms joined the calendar.", "Recording pauses for five minutes.", "Every speaker has a name.", "Archive old recordings to free space.", "Check the connection and try again."]
+    let low = [zrowui_fluidkit.banner_view<Msg>(k, zrowui_fluidkit.BannerProps.new(states[i], titles[i]).with_description(bodies[i]), [], .None) for i in 0u64..5u64]
+    let high = [zrowui_fluidkit.banner_view<Msg>(k, zrowui_fluidkit.BannerProps.new(states[i], titles[i]).with_description(bodies[i]).with_high_contrast(true), [], .None) for i in 0u64..5u64]
+    let column = zrowui_ui.Style.new().gap(8.0f32)
+    let warning: Vec<zrowui_ui.View<Msg>> = [
+        zrowui_fluidkit.banner_view<Msg>(k, zrowui_fluidkit.BannerProps.new(.Info, "Version 2.4 is available"), [
+            zrowui_fluidkit.BannerAction.new<Msg>("banner-update", "Update", .Primary, .Actions(.Copied)), zrowui_fluidkit.BannerAction.new<Msg>("banner-later", "Later", .Ghost, .Actions(.Copied)),
+        ], .None),
+        zrowui_fluidkit.banner_view<Msg>(k, zrowui_fluidkit.BannerProps.new(.Error, "Payment failed").with_description("The card ending in 4242 was declined. Your plan stays active until Friday.").with_high_contrast(true), [
+            zrowui_fluidkit.BannerAction.new<Msg>("banner-card", "Change card", .Primary, .Actions(.Copied)), zrowui_fluidkit.BannerAction.new<Msg>("banner-retry", "Try again", .Secondary, .Actions(.Copied)),
+            zrowui_fluidkit.BannerAction.new<Msg>("banner-help", "Get help", .Ghost, .Actions(.Copied)),
+        ], .None),
+        if s.actions.notice {
+            zrowui_fluidkit.banner<Msg>(k, .Warning, "Storage is almost full", "Archive old recordings to free space.", true, .Some(.Actions(.Notice(false)))).with_key("notice")
+        } else {
+            zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new("Show the storage warning again").with_variant(.Secondary), .Actions(.Notice(true))).with_key("again")
+        },
+    ]
+    let bar: Vec<zrowui_ui.View<Msg>> = []
+    if s.actions.fixed {
+        bar.push(zrowui_fluidkit.banner_view<Msg>(k, zrowui_fluidkit.BannerProps.new(.Warning, "You are offline").with_high_contrast(true).with_fixed(true).with_animated(true), [], .Some(.Actions(.Fixed(false)))).with_key("offline"))
+    }
+    bar.push(zrowui_ui.col<Msg>(zrowui_ui.Style.new().padding(16.0f32).gap(8.0f32), [
+        zrowui_fluidkit.text<Msg>(k, "Edits stay on this device and sync when the network is back.", .Body, k.theme.foreground),
+        zrowui_fluidkit.button<Msg>(k.with_size(.Compact), zrowui_fluidkit.ButtonProps.new(if s.actions.fixed { "Go online" } else { "Go offline" }).with_variant(.Tertiary), .Actions(.Fixed(!s.actions.fixed))),
+    ]).with_key("body"))
+    stack([
+        bare_section(k, "Toasts", "Archive the recording, then undo it. A toast waits while the pointer is over it.", move stage),
+        bare_section(k, "Statuses", "Low contrast colours only the sign. High contrast washes the whole banner.", actions_pair(k, zrowui_ui.col<Msg>(column.clone(), move low), zrowui_ui.col<Msg>(column.clone(), move high))),
+        bare_section(k, "Actions", "", zrowui_ui.col<Msg>(column, move warning)),
+        bare_section(k, "Under a header", "", zrowui_ui.col<Msg>(zrowui_ui.Style.new().clip(true).border(1.0f32, k.theme.border).border_radius(k.shape.container), move bar)),
+        bare_section(k, "Confirmation", "Asks before something runs, then keeps the answer.", zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(8.0f32), [
+            zrowui_fluidkit.confirmation_banner<Msg>(k, "actions-ask", .Trash, "Delete 14 recordings?", "They leave the archive for everyone in Research.", s.actions.ask, .Actions(.Ask(.Approved)), .Actions(.Ask(.Denied))),
+            zrowui_fluidkit.button<Msg>(k.with_size(.Compact), zrowui_fluidkit.ButtonProps.new("Ask again").with_variant(.Ghost).with_disabled(s.actions.ask == .Requested), .Actions(.Ask(.Requested))),
+        ])),
+        section(k, "Tooltips", "Hover or focus a tool. The next one opens at once.", zrowui_fluidkit.tooltip_group<Msg>(k, [
+            zrowui_fluidkit.icon_button<Msg>(k, "Reply", .Reply, .Default, .Actions(.Copied)), zrowui_fluidkit.icon_button<Msg>(k, "Bookmark", .Bookmark, .Default, .Actions(.Copied)),
+            zrowui_fluidkit.icon_button<Msg>(k, "Copy link", .Link, .Default, .Actions(.Copied)), zrowui_fluidkit.icon_button<Msg>(k, "Download", .Download, .Default, .Actions(.Copied)),
+        ])),
+    ])
+}
+
+test "undo restores the recording without reopening the dismissed notice" {
+    let s = ActionsState.new()
+    update_actions(mut s, .Notice(false))
+    update_actions(mut s, .Archive(true))
+    assert s.archived && s.receipt
+    update_actions(mut s, .Expire)
+    assert s.archived && !s.receipt
+    update_actions(mut s, .Archive(false))
+    assert !s.archived && !s.notice
+}
+
+test "the undo toast restores the recording until its time runs out" {
+    let s = ActionsState.new()
+    assert !actions_wants_tick(s)
+    update_actions(mut s, .Archive(true))
+    assert actions_wants_tick(s)
+    let _ = actions_tick(mut s, 1000u64)
+    assert !actions_tick(mut s, 6900u64) && s.receipt
+    update_actions(mut s, .Toast(.Act(s.receipt_id)))
+    assert !s.archived && !s.receipt
+    update_actions(mut s, .Archive(true))
+    let _ = actions_tick(mut s, 10000u64)
+    assert actions_tick(mut s, 16000u64) && s.archived && !s.receipt
+    assert !actions_wants_tick(s)
+}
+
+test "saving ends with a receipt" {
+    let s = ActionsState.new()
+    update_actions(mut s, .Save)
+    let _ = actions_tick(mut s, 50u64)
+    assert s.saving_ms > 0u64
+    assert actions_tick(mut s, 1500u64)
+    assert s.saving_ms == 0u64 && s.toasts.toasts.len() == 1u64
+}

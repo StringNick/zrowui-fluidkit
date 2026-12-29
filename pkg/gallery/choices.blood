@@ -1,0 +1,223 @@
+namespace fluid_gallery
+
+pub struct ChoicesState {
+    pub channels: Vec<bool>
+    pub cadence: u64
+    pub sound: zrowui_fluidkit.SwitchProps
+    pub badge: zrowui_fluidkit.SwitchProps
+    pub period: u64
+    pub tab: u64
+    pub view: u64
+    pub mode: u64
+    pub open: u64
+    pub rules: Vec<bool>
+    pub hot: str
+    pub volume: zrowui_fluidkit.SliderProps
+    pub hours: zrowui_fluidkit.SliderProps
+    pub sliders: Vec<zrowui_fluidkit.SliderProps>
+    pub trail: zrowui_fluidkit.BreadcrumbState
+    pub open_trail: zrowui_fluidkit.BreadcrumbState
+    pub step_trail: zrowui_fluidkit.BreadcrumbState
+    pub slash_trail: zrowui_fluidkit.BreadcrumbState
+    pub site: u64
+    pub site_menu: zrowui_fluidkit.MenuState
+}
+
+pub fn ChoicesState.new() -> ChoicesState {
+    let hours = zrowui_fluidkit.SliderProps.new("choices-hours", "Delivery hours", 8.0f32)
+    hours.max = 24.0f32
+    hours.upper = .Some(18.0f32)
+    ChoicesState { channels: [true, true, false], cadence: 1u64,
+        sound: zrowui_fluidkit.SwitchProps.new("Mention alerts", true).with_id("choices-sound"),
+        badge: zrowui_fluidkit.SwitchProps.new("Unread badge", false).with_id("choices-badge"),
+        period: 0u64, tab: 0u64, view: 0u64, mode: 0u64, open: 0u64, rules: [true, false, false],
+        hot: "", volume: zrowui_fluidkit.SliderProps.new("choices-volume", "Alert volume", 65.0f32).with_unit("%"),
+        hours: hours.with_unit(":00").with_show_steps(true),
+        sliders: [
+            zrowui_fluidkit.SliderProps.new("slide-speed", "Speed", 1.0f32).with_range(0.5f32, 2.0f32, 0.25f32).with_unit("×").with_look(.Pips),
+            zrowui_fluidkit.SliderProps.new("slide-pause", "Skip silence", 4.0f32).with_range(0.0f32, 10.0f32, 1.0f32).with_unit(" s").with_look(.Pips),
+            zrowui_fluidkit.SliderProps.new("slide-voice", "Voice boost", 40.0f32).with_unit("%").with_look(.Scrubber),
+            zrowui_fluidkit.SliderProps.new("slide-room", "Room tone", 12.0f32).with_unit("%").with_look(.Scrubber),
+            zrowui_fluidkit.SliderProps.new("slide-left", "Zoom", 150.0f32).with_range(50.0f32, 400.0f32, 10.0f32).with_unit("%").with_value_place(.Left),
+            zrowui_fluidkit.SliderProps.new("slide-right", "Blur", 6.0f32).with_range(0.0f32, 24.0f32, 1.0f32).with_unit(" px").with_value_place(.Right),
+            zrowui_fluidkit.SliderProps.new("slide-bottom", "Contrast", 30.0f32).with_value_place(.Bottom),
+            zrowui_fluidkit.SliderProps.new("slide-tip", "Brightness", 70.0f32).with_unit("%").with_value_place(.Tooltip),
+            zrowui_fluidkit.SliderProps.new("slide-stops", "Storage", 50.0f32).with_stops([5.0f32, 10.0f32, 25.0f32, 50.0f32, 100.0f32]).with_unit(" GB").with_show_steps(true),
+            zrowui_fluidkit.SliderProps.new("slide-locked", "Speed", 1.0f32).with_range(0.5f32, 2.0f32, 0.25f32).with_unit("×").with_look(.Pips).with_disabled(true),
+        ],
+        trail: zrowui_fluidkit.BreadcrumbState.new(), open_trail: zrowui_fluidkit.BreadcrumbState.new(),
+        step_trail: zrowui_fluidkit.BreadcrumbState.new(), slash_trail: zrowui_fluidkit.BreadcrumbState.new(),
+        site: 0u64, site_menu: zrowui_fluidkit.MenuState.new() }
+}
+
+pub enum ChoicesMsg {
+    All, Channel(u64), Cadence(u64), Sound, Period(u64), Tab(u64), Open(u64), Hover, Volume, Hours,
+    Badge, View(u64), Mode(u64), Rule(u64), Slide(u64), Still,
+    Trail(zrowui_fluidkit.BreadcrumbMsg), OpenTrail(zrowui_fluidkit.BreadcrumbMsg), StepTrail(zrowui_fluidkit.BreadcrumbMsg), SlashTrail(zrowui_fluidkit.BreadcrumbMsg),
+    Site(zrowui_fluidkit.MenuAction),
+}
+
+pub fn update_choices(mut s: ChoicesState, move msg: ChoicesMsg, ev: zrowui_ui.UiEvent) {
+    match move msg {
+        .All => { let on = s.channels.contains(false); s.channels = [on, on, on] }
+        .Channel(i) => { s.channels[i] = !s.channels[i] }
+        .Cadence(i) => { s.cadence = i }
+        .Sound => s.sound.update(ev)
+        .Badge => s.badge.update(ev)
+        .Period(i) => { s.period = i }
+        .Tab(i) => { s.tab = i }
+        .View(i) => { s.view = i }
+        .Mode(i) => { s.mode = i }
+        .Open(i) => { s.open = if s.open == i { 9u64 } else { i } }
+        .Rule(i) => { s.rules[i] = !s.rules[i] }
+        .Hover => { zrowui_fluidkit.choice_hover(mut s.hot, ev) }
+        .Volume => { s.volume.update(ev) }
+        .Hours => { s.hours.update(ev) }
+        .Slide(i) => { s.sliders[i].update(ev) }
+        .Still => {}
+        .Trail(m) => { let _ = s.trail.update(move m, ev) }
+        .OpenTrail(m) => { let _ = s.open_trail.update(move m, ev) }
+        .StepTrail(m) => { let _ = s.step_trail.update(move m, ev) }
+        .SlashTrail(m) => { let _ = s.slash_trail.update(move m, ev) }
+        .Site(a) => {
+            s.site_menu.update(a, ev.value)
+            if a is .Pick(id) {
+                for i in 0u64..3u64 { if id == "site-$i" { s.site = i } }
+                s.site_menu.update(.Close, "")
+            }
+        }
+    }
+}
+
+fn choices_trail(move m: zrowui_fluidkit.BreadcrumbMsg) -> Msg { .Choices(.Trail(move m)) }
+fn choices_open_trail(move m: zrowui_fluidkit.BreadcrumbMsg) -> Msg { .Choices(.OpenTrail(move m)) }
+fn choices_step_trail(move m: zrowui_fluidkit.BreadcrumbMsg) -> Msg { .Choices(.StepTrail(move m)) }
+fn choices_slash_trail(move m: zrowui_fluidkit.BreadcrumbMsg) -> Msg { .Choices(.SlashTrail(move m)) }
+fn choices_site(move a: zrowui_fluidkit.MenuAction) -> Msg { .Choices(.Site(move a)) }
+
+fn choices_group(s: State, id: str, label: str) -> zrowui_fluidkit.ChoiceGroupProps<Msg> {
+    zrowui_fluidkit.ChoiceGroupProps.new<Msg>(id, label).with_hover(s.choices.hot, .Choices(.Hover))
+}
+
+pub fn choices_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let small = k.with_size(.Compact)
+    let channels = ["Email", "Desktop notifications", "Mobile push"]
+    let checks = [zrowui_fluidkit.ChoiceItem.new<Msg>("choices-channel-$i", channels[i], s.choices.channels[i], .Choices(.Channel(i))) for i in 0u64..channels.len()]
+    let state: zrowui_fluidkit.CheckState = if !s.choices.channels.contains(true) { .Empty } else if s.choices.channels.contains(false) { .Mixed } else { .Checked }
+    let inset = zrowui_ui.Style.new().padding_xy(k.size.px, 0.0f32)
+    let delivery = zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(2.0f32), [
+        zrowui_fluidkit.checkbox<Msg>(k, zrowui_fluidkit.CheckboxProps.new("All channels", state), .Choices(.All)).with_test_id("choices-all").merge_style(inset),
+        zrowui_fluidkit.checkbox_group<Msg>(k, choices_group(s, "choices-channels", "Channels"), checks),
+    ])
+    let options = ["As they arrive", "Hourly summary", "Daily summary", "Weekly summary"]
+    let radios = [zrowui_fluidkit.ChoiceItem.new<Msg>("choices-cadence-$i", options[i], s.choices.cadence == i, .Choices(.Cadence(i))).with_disabled(i == 3u64) for i in 0u64..options.len()]
+    let marks: Vec<zrowui_ui.View<Msg>> = []
+    let states: Vec<zrowui_fluidkit.CheckState> = [.Empty, .Checked, .Mixed]
+    let words = ["Off", "On", "Some"]
+    for i in 0u64..3u64 { marks.push(zrowui_fluidkit.checkbox<Msg>(k, zrowui_fluidkit.CheckboxProps.new(words[i], states[i]), .Choices(.Still))) }
+    marks.push(zrowui_fluidkit.checkbox<Msg>(k, zrowui_fluidkit.CheckboxProps.new("Required", .Empty).with_invalid(true), .Choices(.Still)))
+    marks.push(zrowui_fluidkit.checkbox<Msg>(k, zrowui_fluidkit.CheckboxProps.new("Locked", .Checked).with_disabled(true), .Choices(.Still)))
+    let small_checks = [zrowui_fluidkit.ChoiceItem.new<Msg>("choices-small-channel-$i", channels[i], s.choices.channels[i], .Choices(.Channel(i))) for i in 0u64..channels.len()]
+    let small_radios = [zrowui_fluidkit.ChoiceItem.new<Msg>("choices-small-cadence-$i", options[i], s.choices.cadence == i, .Choices(.Cadence(i))) for i in 0u64..3u64]
+    stack([
+        section(k, "Notifications", "Where updates reach you, and how often.", zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(16.0f32), [
+            actions_pair(k, move delivery, zrowui_fluidkit.radio_group<Msg>(k, choices_group(s, "choices-frequency", "Frequency"), radios)),
+            zrowui_ui.row<Msg>(actions_row(k).col_gap(24.0f32).padding_xy(k.size.px, 0.0f32), [
+                zrowui_fluidkit.switch_drag<Msg>(k, s.choices.sound, .Choices(.Sound)), zrowui_fluidkit.switch_drag<Msg>(k, s.choices.badge, .Choices(.Badge)),
+            ]),
+        ])),
+        section(k, "States", "", specimens(k, [
+            specimen(k, "Checkbox", [zrowui_fluidkit.control_row<Msg>(k, 20.0f32, move marks)]),
+            specimen(k, "Switch", [zrowui_fluidkit.control_row<Msg>(k, 20.0f32, [
+                zrowui_fluidkit.switch<Msg>(k, zrowui_fluidkit.SwitchProps.new("Off", false), .Choices(.Still)), zrowui_fluidkit.switch<Msg>(k, zrowui_fluidkit.SwitchProps.new("On", true), .Choices(.Still)),
+                zrowui_fluidkit.switch<Msg>(k, zrowui_fluidkit.SwitchProps.new("Locked off", false).with_disabled(true), .Choices(.Still)), zrowui_fluidkit.switch<Msg>(k, zrowui_fluidkit.SwitchProps.new("Locked on", true).with_disabled(true), .Choices(.Still)),
+            ])]),
+            specimen(k, "Compact", [zrowui_fluidkit.control_row<Msg>(k, 20.0f32, [
+                zrowui_fluidkit.checkbox<Msg>(small, zrowui_fluidkit.CheckboxProps.new("Checkbox", .Checked), .Choices(.Still)), zrowui_fluidkit.switch<Msg>(small, zrowui_fluidkit.SwitchProps.new("Switch", true), .Choices(.Still)),
+            ])]),
+        ])),
+        section(k, "Compact groups", "The same choices at 28 points a row.", actions_pair(k,
+            zrowui_fluidkit.checkbox_group<Msg>(small, choices_group(s, "choices-small-channels", "Channels"), small_checks),
+            zrowui_fluidkit.radio_group<Msg>(small, choices_group(s, "choices-small-frequency", "Frequency"), small_radios))),
+    ])
+}
+
+fn mail_row(k: zrowui_fluidkit.Kit, who: str, what: str, hue: zrowui_fluidkit.BadgeTone, place: str) -> zrowui_ui.View<Msg> {
+    zrowui_ui.beside<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(8.0f32).padding_xy(0.0f32, 6.0f32), 180.0f32 * k.scale,
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new(), [
+            zrowui_ui.text<Msg>(who, zrowui_fluidkit.text_style(k, .Body, k.theme.foreground).font_weight(zrowui_fluidkit.WEIGHT_SEMIBOLD)), zrowui_fluidkit.text<Msg>(k, what, .Body, k.theme.muted_foreground),
+        ]), zrowui_fluidkit.badge<Msg>(k.with_size(.Compact), zrowui_fluidkit.BadgeProps.new(place).with_tone(hue)))
+}
+
+pub fn tabs_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let small = k.with_size(.Compact)
+    let labels = ["Mentions", "Replies", "Reviews", "Archive"]
+    let glyphs: Vec<zrowui_fluidkit.IconName> = [.Inbox, .Reply, .Eye, .Archive]
+    let items = [zrowui_fluidkit.ChoiceItem.new<Msg>("choices-tab-$i", labels[i], s.choices.tab == i, .Choices(.Tab(i))).with_icon(glyphs[i]) for i in 0u64..labels.len()]
+    let tab = s.choices.tab
+    let mail: Vec<zrowui_ui.View<Msg>> = match tab {
+        0u64 => [mail_row(k, "Maya", "Could you check the second paragraph?", .Blue, "Release notes"), mail_row(k, "Noor", "Yes, the train one. It still makes me laugh.", .Green, "Interviews")],
+        1u64 => [mail_row(k, "Leo", "The new snapshot reads much better.", .Violet, "Design")],
+        2u64 => [mail_row(k, "Sam", "Asked for a review of the onboarding flow.", .Amber, "Product"), mail_row(k, "Maya", "Asked for a review of the price table.", .Blue, "Release notes")],
+        _ => [mail_row(k, "Leo", "Closed the discussion about icons.", .Gray, "Design")],
+    }
+    let inbox = zrowui_fluidkit.card_frame<Msg>(k, [
+        zrowui_fluidkit.tabs<Msg>(k, choices_group(s, "choices-tabs", "Inbox"), items),
+        zrowui_fluidkit.tabs_panel<Msg>(k, "choices-panel-$tab", labels[tab], zrowui_ui.col<Msg>(zrowui_ui.Style.new(), move mail)),
+    ])
+    let periods = ["Day", "Week", "Month", "Year"]
+    let segments = [zrowui_fluidkit.ChoiceItem.new<Msg>("choices-period-$i", periods[i], s.choices.period == i, .Choices(.Period(i))) for i in 0u64..periods.len()]
+    let small_segments = [zrowui_fluidkit.ChoiceItem.new<Msg>("choices-small-period-$i", periods[i], s.choices.period == i, .Choices(.Period(i))) for i in 0u64..periods.len()]
+    let views = ["List", "Grid", "Table"]
+    let view_glyphs: Vec<zrowui_fluidkit.IconName> = [.List, .LayoutGrid, .Table]
+    let view_items = [zrowui_fluidkit.ChoiceItem.new<Msg>("choices-view-$i", views[i], s.choices.view == i, .Choices(.View(i))).with_icon(view_glyphs[i]) for i in 0u64..views.len()]
+    let modes = ["Write", "Preview", "Compare"]
+    let mode_glyphs: Vec<zrowui_fluidkit.IconName> = [.Pencil, .Eye, .Diff]
+    let mode_items = [zrowui_fluidkit.ChoiceItem.new<Msg>("choices-mode-$i", modes[i], s.choices.mode == i, .Choices(.Mode(i))).with_icon(mode_glyphs[i]) for i in 0u64..modes.len()]
+    let stretch = choices_group(s, "choices-views", "View")
+    stretch.stretch = true
+    let folding = choices_group(s, "choices-modes", "Mode")
+    folding.active_label = true
+    let questions = ["What counts as a mention?", "Who can request a review?", "How long is the archive kept?"]
+    let answers: Vec<str> = ["A teammate used your name or tagged one of your teams.", "Anyone with edit access to the project can send a request.", "Thirty days. After that it is gone for everyone."]
+    let triggers = [zrowui_fluidkit.ChoiceItem.new<Msg>("choices-help-$i", questions[i], s.choices.open == i, .Choices(.Open(i))) for i in 0u64..questions.len()]
+    let groups = ["Privacy", "Storage", "Billing"]
+    let group_glyphs: Vec<zrowui_fluidkit.IconName> = [.Lock, .Layers, .Tag]
+    let details: Vec<str> = ["Links stop working when you remove them.", "18 of 50 GB used.", "Only an owner can open this."]
+    let rules = [zrowui_fluidkit.ChoiceItem.new<Msg>("choices-rule-$i", groups[i], s.choices.rules[i], .Choices(.Rule(i))).with_icon(group_glyphs[i]).with_disabled(i == 2u64) for i in 0u64..groups.len()]
+    stack([
+        bare_section(k, "Inbox", "Arrows move along the tabs. Enter or Space opens one.", move inbox),
+        section(k, "Segmented control", "For a few short choices that replace one another.", specimens(k, [
+            specimen(k, "Default", [zrowui_fluidkit.segmented<Msg>(k.with_size(.Default), choices_group(s, "choices-period", "Time span"), segments)]),
+            specimen(k, "Compact", [zrowui_fluidkit.segmented<Msg>(small, choices_group(s, "choices-small-period", "Time span"), small_segments)]),
+            specimen(k, "Full width", [zrowui_fluidkit.segmented<Msg>(k, stretch, view_items).merge_style(zrowui_ui.Style.new().flex_grow(1.0f32))]),
+            specimen(k, "Active label", [zrowui_fluidkit.tabs<Msg>(k, folding, mode_items)]),
+        ])),
+        section(k, "Accordion", "One open at a time, or as many as you like.", actions_pair(k,
+            zrowui_fluidkit.accordion<Msg>(k, choices_group(s, "choices-help", "Inbox rules"), triggers, answers),
+            zrowui_fluidkit.accordion<Msg>(k, choices_group(s, "choices-rules", "Settings"), rules, details))),
+    ])
+}
+
+fn slide(k: zrowui_fluidkit.Kit, s: State, i: u64) -> zrowui_ui.View<Msg> { zrowui_fluidkit.slider<Msg>(k, s.choices.sliders[i], .Choices(.Slide(i))) }
+
+pub fn sliders_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let small = k.with_size(.Compact)
+    let gap = zrowui_ui.Style.new().gap(8.0f32)
+    stack([
+        section(k, "Playback", "Dots mark the steps. A plain row glides. Arrows, Page Up and Home work on all of them.", actions_pair(k,
+            zrowui_ui.col<Msg>(gap.clone(), [slide(k, s, 0u64), slide(k, s, 1u64)]), zrowui_ui.col<Msg>(gap.clone(), [slide(k, s, 2u64), slide(k, s, 3u64)]))),
+        section(k, "Alerts", "One value, and a range with a dot for each hour.", actions_pair(k,
+            zrowui_fluidkit.slider<Msg>(k, s.choices.volume, .Choices(.Volume)), zrowui_fluidkit.slider<Msg>(k, s.choices.hours, .Choices(.Hours)))),
+        section(k, "Where the value goes", "", zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(16.0f32), [
+            actions_pair(k, actions_caption(k, "Left", slide(k, s, 4u64)), actions_caption(k, "Right", slide(k, s, 5u64))),
+            actions_pair(k, actions_caption(k, "Below", slide(k, s, 6u64)), actions_caption(k, "Only in the bubble", slide(k, s, 7u64))),
+        ])),
+        section(k, "Steps and states", "", zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(16.0f32), [
+            actions_pair(k, actions_caption(k, "Uneven steps", slide(k, s, 8u64)),
+                actions_caption(k, "Disabled", zrowui_fluidkit.slider<Msg>(k, zrowui_fluidkit.SliderProps.new("slide-off", "Alert volume", 40.0f32).with_unit("%").with_disabled(true), .Choices(.Still)))),
+            actions_pair(k, actions_caption(k, "Compact", zrowui_fluidkit.slider<Msg>(small, zrowui_fluidkit.SliderProps.new("slide-small", "Alert volume", s.choices.volume.value).with_unit("%"), .Choices(.Volume))),
+                actions_caption(k, "Compact row, disabled", zrowui_fluidkit.slider<Msg>(small, s.choices.sliders[9u64], .Choices(.Slide(9u64))))),
+        ])),
+    ])
+}

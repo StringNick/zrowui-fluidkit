@@ -1,0 +1,50 @@
+namespace fluid_gallery
+
+fn board_only(s: State) -> zrowui_ui.View<Msg> { zrowui_fluidkit.kit_root<Msg>(s.kit(), [board_page(s.kit(), s)]) }
+fn sidebar_only(s: State) -> zrowui_ui.View<Msg> { zrowui_fluidkit.kit_root<Msg>(s.kit(), [sidebar_page(s.kit(), s)]) }
+
+test "a card is dragged between columns, then carried and returned by keyboard with the focus on it" {
+    provide { zrowui_ui.Headless, std.sys.Host } {
+        let t = zrowui_ui.UiDriver.new<Msg>(zrowui_ui.AppSession.new<Msg>(zrowui_ui.AppConfig.default_with("Board", 800u32, 700u32))?)
+        defer t.close()
+        let s = State.new()
+        t.settle(mut s, board_only, update)?
+        t.drag("workspace-task-0", "workspace-board-col-done")?
+        t.settle(mut s, board_only, update)?
+        assert s.workspace.board.column_of("workspace-task-0") == .Some(2u64) && s.workspace.board.drag.is_none()
+        t.focus("workspace-task-1")?
+        t.key("Space")
+        t.settle(mut s, board_only, update)?
+        assert s.workspace.board.grab.is_some()
+        t.key("ArrowRight")
+        t.settle(mut s, board_only, update)?
+        assert s.workspace.board.column_of("workspace-task-1") == .Some(1u64) && t.focused_id() == "workspace-task-1"
+        t.key("ArrowRight")
+        t.settle(mut s, board_only, update)?
+        assert s.workspace.board.column_of("workspace-task-1") == .Some(2u64) && t.focused_id() == "workspace-task-1"
+        t.key("Escape")
+        t.settle(mut s, board_only, update)?
+        assert s.workspace.board.column_of("workspace-task-1") == .Some(0u64) && s.workspace.board.grab.is_none()
+    }
+}
+
+test "at 390 pt the sidebar is a drawer that closes on a pick" {
+    provide { zrowui_ui.Headless, std.sys.Host } {
+        let t = zrowui_ui.UiDriver.new<Msg>(zrowui_ui.AppSession.new<Msg>(zrowui_ui.AppConfig.default_with("Sidebar", 390u32, 844u32))?)
+        defer t.close()
+        let s = State.new()
+        t.settle(mut s, sidebar_only, update)?
+        t.click("workspace-nav-open")?
+        t.settle(mut s, sidebar_only, update)?
+        t.advance_ms(500u64)?
+        t.settle(mut s, sidebar_only, update)?
+        t.click("workspace-nav-drawer-recordings")?
+        t.settle(mut s, sidebar_only, update)?
+        assert s.workspace.nav.drawer && !s.workspace.nav.is_open("recordings") && t.box_of("workspace-nav-drawer-forest").is_none()
+        t.advance_ms(500u64)?
+        t.settle(mut s, sidebar_only, update)?
+        t.click("workspace-nav-drawer-favourites")?
+        t.settle(mut s, sidebar_only, update)?
+        assert !s.workspace.nav.drawer && s.workspace.nav.active == "favourites"
+    }
+}

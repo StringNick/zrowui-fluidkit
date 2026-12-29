@@ -1,0 +1,226 @@
+namespace fluid_gallery
+
+pub struct TablesState {
+    pub schedule: zrowui_fluidkit.DataTable
+    pub plans: zrowui_fluidkit.DataTable
+    pub files: zrowui_fluidkit.DataTable
+    pub nothing: zrowui_fluidkit.DataTable
+    pub tasks: zrowui_fluidkit.DataTable
+    pub orders: zrowui_fluidkit.DataTable
+    pub team: zrowui_fluidkit.DataTable
+    pub filtered: zrowui_fluidkit.DataTable
+    pub payments: zrowui_fluidkit.DataTable
+    reload_from: Option<u64>
+}
+
+pub enum TablesMsg {
+    Schedule(zrowui_fluidkit.TableMsg)
+    Plans(zrowui_fluidkit.TableMsg)
+    Files(zrowui_fluidkit.TableMsg)
+    Nothing(zrowui_fluidkit.TableMsg)
+    Tasks(zrowui_fluidkit.TableMsg)
+    Orders(zrowui_fluidkit.TableMsg)
+    Team(zrowui_fluidkit.TableMsg)
+    Filtered(zrowui_fluidkit.TableMsg)
+    Payments(zrowui_fluidkit.TableMsg)
+    Reload
+}
+
+fn column(key: str, label: str) -> zrowui_fluidkit.TableColumn { zrowui_fluidkit.TableColumn.new(key, label).with_sort() }
+fn row_of(id: str, move cells: Vec<zrowui_fluidkit.DataCellValue>) -> zrowui_fluidkit.DataRow { zrowui_fluidkit.DataRow.new(id, move cells) }
+
+const RELOAD_MS: u64 = 1600u64
+
+fn stage_column() -> zrowui_fluidkit.TableColumn {
+    column("stage", "Stage").with_width(132.0f32).with_editor(.Select(["Planned", "Active", "Review", "Done"]))
+        .with_tone("Planned", .Gray).with_tone("Active", .Blue).with_tone("Review", .Amber).with_tone("Done", .Green)
+}
+
+fn task_rows() -> Vec<zrowui_fluidkit.DataRow> { [
+    row_of("signs", [.Text("Cut wayfinding signs"), .Text("Leo Hart"), .Text("Active"), .Text("2027-01-08"), .Number(6.0f64), .Number(480.0f64), .Tags(["Print", "Lobby"]), .Flag(true)]),
+    row_of("prints", [.Text("Hang edition prints"), .Text("Ada Moss"), .Text("Planned"), .Text("2027-01-12"), .Number(12.0f64), .Number(1250.0f64), .Tags(["Gallery"]), .Flag(false)]),
+    row_of("sound", [.Text("Check microphones"), .Text("Maya Lind"), .Text("Done"), .Text("2026-12-18"), .Number(1.0f64), .Number(0.0f64), .Tags(["Stage"]), .Flag(true)]),
+    row_of("badges", [.Text("Print visitor badges"), .Text("Leo Hart"), .Text("Done"), .Text("2026-12-21"), .Number(2.0f64), .Number(96.0f64), .Tags(["Print"]), .Flag(true)]),
+    row_of("lights", [.Text("Focus spotlights"), .Text("Maya Lind"), .Text("Active"), .Text("2027-01-09"), .Number(3.5f64), .Number(320.0f64), .Tags(["Stage", "Gallery"]), .Flag(false)]),
+    row_of("guide", [.Text("Fold gallery guides"), .Text("Ada Moss"), .Text("Review"), .Text("2027-01-06"), .Number(4.0f64), .Number(210.0f64), .Tags(["Print"]), .Flag(false)]),
+    row_of("crates", [.Text("Unpack loan crates"), .Text("Theo Park"), .Text("Planned"), .Text("2027-01-11"), .Number(8.0f64), .Number(2400.0f64), .Tags(["Gallery"]), .Flag(true)]),
+    row_of("labels", [.Text("Proof wall labels"), .Text("Ines Roy"), .Text("Review"), .Text("2027-01-05"), .Number(2.5f64), .Number(75.0f64), .Tags(["Print"]), .Flag(false)]),
+    row_of("benches", [.Text("Place benches"), .Text("Theo Park"), .Text("Planned"), .Text("2027-01-13"), .Number(1.5f64), .Number(640.0f64), .Tags(["Lobby"]), .Flag(false)]),
+    row_of("film", [.Text("Test film loop"), .Text("Ines Roy"), .Text("Active"), .Text("2027-01-07"), .Number(2.0f64), .Number(150.0f64), .Tags(["Stage"]), .Flag(false)]),
+    row_of("floor", [.Text("Mark walking route"), .Text("Leo Hart"), .Text("Planned"), .Text("2027-01-14"), .Number(1.0f64), .Number(40.0f64), .Tags(["Lobby"]), .Flag(false)]),
+    row_of("press", [.Text("Send press kit"), .Text("Ada Moss"), .Text("Done"), .Text("2026-12-15"), .Number(3.0f64), .Number(0.0f64), .Tags(["Print"]), .Flag(true)]),
+] }
+
+fn order_rows(count: u64) -> Vec<zrowui_fluidkit.DataRow> {
+    let names = ["Ada Moss", "Leo Hart", "Maya Lind", "Theo Park", "Ines Roy", "Noor Aziz", "Sam Okoro", "June Vale", "Otto Berg", "Lena Fox", "Kai Mori"]
+    let goods = ["Print, 50 x 70", "Exhibition book", "Tote bag", "Poster set", "Postcards", "Member pass", "Gift card"]
+    let states = ["Paid", "Paid", "Sent", "Sent", "Sent", "Returned", "Failed"]
+    let last = day(2026u32, 12u32, 29u32)
+    let out: Vec<zrowui_fluidkit.DataRow> = []
+    for i in 0u64..count {
+        let mix = (i * 7919u64 + i / 7u64 * 31u64) % 10007u64
+        out.push(row_of("o$i", [
+            .Text("#${20_000u64 - i}"), .Text(names[mix % 11u64].clone()), .Text(goods[mix % 7u64].clone()), .Text(states[(mix / 11u64) % 7u64].clone()),
+            .Text(last.shift_days(0i32 - (i * 1093u64 / count).to_i32()).iso()), .Number((mix % 9u64 + 1u64).to_f64()), .Number((900u64 + mix * 3u64).to_f64() / 100.0f64),
+        ]))
+    }
+    out
+}
+
+fn payment_table() -> zrowui_fluidkit.DataTable {
+    let t = zrowui_fluidkit.DataTable.new([
+        column("email", "Email").with_flex(2.0f32),
+        column("status", "Status").with_editor(.Select(["Paid", "Pending", "Failed"])).with_tone("Paid", .Green).with_tone("Pending", .Amber).with_tone("Failed", .Red),
+        column("amount", "Amount").with_editor(.Number).with_number("$$", 2u32, "").with_padded_decimals(),
+    ], [
+        row_of("p1", [.Text("ada@example.com"), .Text("Paid"), .Number(316.0f64)]),
+        row_of("p2", [.Text("leo@example.com"), .Text("Paid"), .Number(242.5f64)]),
+        row_of("p3", [.Text("maya@example.com"), .Text("Pending"), .Number(837.0f64)]),
+        row_of("p4", [.Text("theo@example.com"), .Text("Failed"), .Number(72.0f64)]),
+        row_of("p5", [.Text("ines@example.com"), .Text("Paid"), .Number(1204.99f64)]),
+    ])
+    t.page_size = 5u64
+    t
+}
+
+pub fn TablesState.new() -> TablesState {
+    let today = day(2026u32, 12u32, 29u32)
+    let schedule = zrowui_fluidkit.DataTable.new([
+        column("session", "Session").with_flex(2.0f32), column("host", "Host").with_flex(1.4f32), column("room", "Room"),
+        column("start", "Start").with_align(.Right), column("seats", "Seats left").with_align(.Right),
+    ], [
+        row_of("type", [.Text("Type in motion"), .Text("Ines Roy"), .Text("Studio A"), .Text("09:30"), .Number(12.0f64)]),
+        row_of("print", [.Text("Screen printing"), .Text("Leo Hart"), .Text("Workshop"), .Text("11:00"), .Number(3.0f64)]),
+        row_of("sound", [.Text("Sound for small rooms"), .Text("Maya Lind"), .Text("Studio C"), .Text("12:15"), .Number(8.0f64)]),
+        row_of("talk", [.Text("Artist roundtable"), .Text("Ada Moss"), .Text("Atrium"), .Text("14:00"), .Number(46.0f64)]),
+        row_of("review", [.Text("Portfolio reviews"), .Text("Theo Park"), .Text("Studio B"), .Text("16:30"), .Number(0.0f64)]),
+    ])
+    let _ = schedule.selected.insert("print")
+    let plans = zrowui_fluidkit.DataTable.new([
+        zrowui_fluidkit.TableColumn.new("feature", "Feature").with_flex(1.6f32), zrowui_fluidkit.TableColumn.new("free", "Free").with_align(.Center),
+        zrowui_fluidkit.TableColumn.new("studio", "Studio").with_align(.Center), zrowui_fluidkit.TableColumn.new("museum", "Museum").with_align(.Center),
+    ], [
+        row_of("works", [.Text("Works in the catalogue"), .Text("50"), .Text("2,000"), .Text("Unlimited")]),
+        row_of("people", [.Text("Team members"), .Text("1"), .Text("10"), .Text("Unlimited")]),
+        row_of("shop", [.Text("Online shop"), .Flag(false), .Flag(true), .Flag(true)]),
+        row_of("loans", [.Text("Loan contracts"), .Flag(false), .Flag(false), .Flag(true)]),
+    ])
+    let files = zrowui_fluidkit.DataTable.new([
+        column("name", "Name").with_flex(2.0f32), column("kind", "Kind"), column("size", "Size").with_number("", 1u32, " MB"),
+    ], [
+        row_of("f1", [.Text("Winter show"), .Text("Folder"), .Number(84.2f64)]),
+        row_of("f2", [.Text("Floor plans"), .Text("Folder"), .Number(12.6f64)]).with_depth(1u64),
+        row_of("f3", [.Text("Ground floor.pdf"), .Text("PDF"), .Number(7.4f64)]).with_depth(2u64),
+        row_of("f4", [.Text("Upper floor.pdf"), .Text("PDF"), .Number(5.2f64)]).with_depth(2u64),
+        row_of("f5", [.Text("Poster.png"), .Text("Image"), .Number(71.6f64)]).with_depth(1u64),
+        row_of("f6", [.Text("Contracts"), .Text("Folder"), .Number(3.1f64)]),
+        row_of("f7", [.Text("Loan agreement.docx"), .Text("Document"), .Number(3.1f64)]).with_depth(1u64),
+        row_of("f8", [.Text("Guest list.csv"), .Text("Table"), .Number(0.2f64)]),
+    ])
+    for open in ["f1", "f2"] { let _ = files.expanded.insert(open.clone()) }
+    let nothing = zrowui_fluidkit.DataTable.new([column("name", "Invoice").with_flex(2.0f32), column("due", "Due"), column("total", "Total").with_align(.Right)], [])
+        .with_empty("No invoices yet", "Invoices show up here after your first sale.")
+
+    let tasks = zrowui_fluidkit.DataTable.new([
+        column("task", "Task").with_width(184.0f32).with_editor(.Text).with_fixed(),
+        column("owner", "Owner").with_width(132.0f32).with_editor(.Text),
+        stage_column(),
+        column("due", "Due").with_width(136.0f32).with_editor(.Date),
+        column("hours", "Hours").with_width(96.0f32).with_editor(.Number).with_number("", 1u32, " h"),
+        column("cost", "Budget").with_width(112.0f32).with_editor(.Number).with_number("$$", 0u32, ""),
+        column("tags", "Area").with_width(168.0f32).with_editor(.Tags),
+        column("ready", "Ready").with_width(96.0f32).with_align(.Center).with_editor(.Checkbox),
+    ], task_rows()).with_pinned(1u64)
+    tasks.today = .Some(today)
+    let _ = tasks.save_view("All")
+    tasks.view.filters[2] = .Options(["Active", "Review"], false)
+    let _ = tasks.save_view("In progress")
+    tasks.view.filters[2] = .Any
+    tasks.view.sort = .Some(zrowui_fluidkit.TableSort { column: 3u64, direction: .Asc })
+    let _ = tasks.save_view("By date")
+    tasks.view.sort = .None
+
+    let orders = zrowui_fluidkit.DataTable.new([
+        column("number", "Order").with_width(100.0f32), column("customer", "Customer").with_width(156.0f32).with_editor(.Text),
+        column("item", "Item").with_width(168.0f32),
+        column("status", "Status").with_width(128.0f32).with_editor(.Select(["Paid", "Sent", "Returned", "Failed"]))
+            .with_tone("Paid", .Blue).with_tone("Sent", .Green).with_tone("Returned", .Amber).with_tone("Failed", .Red),
+        column("date", "Date").with_width(136.0f32).with_editor(.Date), column("count", "Items").with_width(88.0f32).with_editor(.Number).with_number("", 0u32, ""),
+        column("total", "Total").with_width(112.0f32).with_editor(.Number).with_number("$$", 2u32, "").with_padded_decimals(),
+    ], order_rows(10_000u64)).with_fill(400.0f32).with_pinned(1u64).with_reorder(false)
+    orders.today = .Some(today)
+
+    let team = zrowui_fluidkit.DataTable.new([
+        column("name", "Name").with_flex(1.4f32).with_icon(.User).with_editor(.Text), column("mail", "Email").with_flex(1.8f32).with_icon(.MessageSquare).with_editor(.Text),
+        column("role", "Role").with_editor(.Select(["Owner", "Editor", "Viewer"])),
+    ], [
+        row_of("t1", [.Text("Ada Moss"), .Text("ada@example.com"), .Text("Owner")]), row_of("t2", [.Text("Leo Hart"), .Text("leo@example.com"), .Text("Editor")]),
+        row_of("t3", [.Text("Maya Lind"), .Text("maya@example.com"), .Text("Editor")]), row_of("t4", [.Text("Theo Park"), .Text("theo@example.com"), .Text("Viewer")]),
+    ])
+    for on in ["t2", "t3"] { let _ = team.selected.insert(on.clone()) }
+
+    let filtered = payment_table()
+    filtered.view.filters[1] = .Options(["Failed"], false)
+    filtered.view.filters[2] = .Number(.Some(500.0f64), .None)
+    TablesState { schedule: move schedule, plans: move plans, files: move files, nothing: move nothing, tasks: move tasks, orders: move orders,
+        team: move team, filtered: move filtered, payments: payment_table().with_loading(true), reload_from: .None }
+}
+
+pub fn update_tables(mut s: TablesState, move msg: TablesMsg, ev: zrowui_ui.UiEvent) {
+    match msg {
+        .Schedule(m) => zrowui_fluidkit.update_data_table(mut s.schedule, m.clone(), ev)
+        .Plans(m) => zrowui_fluidkit.update_data_table(mut s.plans, m.clone(), ev)
+        .Files(m) => zrowui_fluidkit.update_data_table(mut s.files, m.clone(), ev)
+        .Nothing(m) => zrowui_fluidkit.update_data_table(mut s.nothing, m.clone(), ev)
+        .Tasks(m) => zrowui_fluidkit.update_data_table(mut s.tasks, m.clone(), ev)
+        .Orders(m) => zrowui_fluidkit.update_data_table(mut s.orders, m.clone(), ev)
+        .Team(m) => zrowui_fluidkit.update_data_table(mut s.team, m.clone(), ev)
+        .Filtered(m) => zrowui_fluidkit.update_data_table(mut s.filtered, m.clone(), ev)
+        .Payments(m) => zrowui_fluidkit.update_data_table(mut s.payments, m.clone(), ev)
+        .Reload => { s.payments.loading = !s.payments.loading; s.reload_from = .None }
+    }
+}
+
+pub fn tables_wants_tick(s: TablesState) -> bool { s.payments.loading }
+
+/// Ends the pretended loading after a while. Answers whether something changed.
+pub fn tables_tick(mut s: TablesState, now_ms: u64) -> bool {
+    if !s.payments.loading { return false }
+    let .Some(from) = s.reload_from else { s.reload_from = .Some(now_ms); return false }
+    if now_ms < from + RELOAD_MS { return false }
+    s.payments.loading = false
+    s.reload_from = .None
+    true
+}
+
+pub fn table_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    stack([
+        section(k, "Open studio", "Pick the sessions you want to join. Sort by any column; Shift-click a second one to sort within the first.",
+            zrowui_fluidkit.table<Msg>(k, s.tables.schedule, "tables-schedule", { move m => .Tables(.Schedule(move m)) })),
+        section(k, "Files", "Folders open in place, with the arrow keys too.",
+            zrowui_fluidkit.table<Msg>(k, s.tables.files, "tables-files", { move m => .Tables(.Files(move m)) })),
+        section(k, "Plans", "Every plan includes free updates. Change or cancel at any time.",
+            zrowui_fluidkit.table<Msg>(k, s.tables.plans, "tables-plans", { move m => .Tables(.Plans(move m)) })),
+        section(k, "Invoices", "Everything billed since January.",
+            zrowui_fluidkit.table<Msg>(k, s.tables.nothing, "tables-nothing", { move m => .Tables(.Nothing(move m)) })),
+    ])
+}
+
+pub fn data_page(k: zrowui_fluidkit.Kit, mut s: State) -> zrowui_ui.View<Msg> {
+    let reload = zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(k.size.gap), [
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new(), [zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new(if s.tables.payments.loading { "Stop" } else { "Reload" })
+            .with_variant(.Tertiary), .Tables(.Reload)).with_test_id("tables-reload")]),
+        zrowui_fluidkit.table<Msg>(k, s.tables.payments, "tables-payments", { move m => .Tables(.Payments(move m)) }),
+    ])
+    stack([
+        bare_section(k, "Exhibition setup", "Press Enter or just type to edit a cell. Arrows, Tab, Home and End move around; Space selects the row.",
+            zrowui_fluidkit.data_table_kept<Msg>(k, s.tables.tasks, "tables-tasks", mut s.page_parts, { move m => .Tables(.Tasks(move m)) })),
+        bare_section(k, "All orders", "10,000 rows in one scroller. Search, sort and filter work on all of them.",
+            zrowui_fluidkit.data_table_kept<Msg>(k, s.tables.orders, "tables-orders", mut s.page_parts, { move m => .Tables(.Orders(move m)) })),
+        bare_section(k, "Team members", "Shift-click or Shift and the arrows reach over several rows at once.",
+            zrowui_fluidkit.data_table_kept<Msg>(k, s.tables.team, "tables-team", mut s.page_parts, { move m => .Tables(.Team(move m)) })),
+        bare_section(k, "No matches", "Two filters that no payment passes.",
+            zrowui_fluidkit.data_table_kept<Msg>(k, s.tables.filtered, "tables-filtered", mut s.page_parts, { move m => .Tables(.Filtered(move m)) })),
+        bare_section(k, "Payments", "Reload to see the rows arrive.", move reload),
+    ])
+}

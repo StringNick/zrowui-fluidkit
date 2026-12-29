@@ -1,0 +1,285 @@
+// The picker as a panel, as a field that opens it, and the tile both use.
+namespace zrowui_fluidkit
+
+const PANEL_WIDTH: f32 = 280.0f32
+const PANEL_PAD: f32 = 12.0f32
+const AREA_HEIGHT: f32 = 156.0f32
+/// Of the height of a rail: the half of its thumb, which the pointer ratio leaves out at both ends.
+const RAIL_INSET: f32 = 0.375f32
+const CHECK: f32 = 4.0f32
+
+fn white(a: f32) -> zrowui_core_tree.Color { alpha_f(zrowui_ui.hex(0xffffffu32), a) }
+fn black(a: f32) -> zrowui_core_tree.Color { alpha_f(zrowui_ui.hex(0x000000u32), a) }
+
+/// The squares that show through a translucent colour.
+fn checker<Msg>(k: Kit, w: f32, h: f32) -> zrowui_ui.View<Msg> {
+    let vb = zrowui_core_anim.vector_builder_new([0.0f32, 0.0f32, w, h])
+    zrowui_core_anim.vector_builder_fill(mut vb, 0xffffffffu32)
+    let row = 0u32
+    while row.to_f32() * CHECK < h {
+        let col = row % 2u32
+        while col.to_f32() * CHECK < w {
+            let x = col.to_f32() * CHECK
+            let y = row.to_f32() * CHECK
+            let r = std.f32.min(w, x + CHECK)
+            let b = std.f32.min(h, y + CHECK)
+            zrowui_core_anim.vector_builder_move_to(mut vb, x, y)
+            zrowui_core_anim.vector_builder_line_to(mut vb, r, y)
+            zrowui_core_anim.vector_builder_line_to(mut vb, r, b)
+            zrowui_core_anim.vector_builder_line_to(mut vb, x, b)
+            zrowui_core_anim.vector_builder_close(mut vb)
+            col += 2u32
+        }
+        row += 1u32
+    }
+    let (base, square) = if k.theme.dark { (0x2a2a2au32, 0x4a4a4au32) } else { (0xffffffu32, 0xd9d9d9u32) }
+    zrowui_ui.box_view<Msg>(overlay_inset().background_color(zrowui_ui.hex(base)).tint_color(zrowui_ui.hex(square)), [])
+        .with_vector("fk-checker:${w}x$h", zrowui_core_anim.vector_builder_finish(move vb), .None)
+}
+
+/// A swatch of a colour with a hairline, over squares when it is translucent.
+pub fn color_tile<Msg>(k: Kit, color: zrowui_core_tree.Color, edge: f32, radius: f32) -> zrowui_ui.View<Msg> {
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    if color.a < 255u8 { kids.push(checker<Msg>(k, edge, edge)) }
+    kids.push(zrowui_ui.box_view<Msg>(overlay_inset().background_color(color).border_radius(radius)
+        .border(1.0f32, zrowui_ui.rgba(127u8, 127u8, 127u8, 64u8)), []))
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().size(edge, edge).flex_shrink(0.0f32).border_radius(radius)
+        .clip(true).pointer_events(.None), move kids)
+}
+
+const COLOR_ARROWS: [str; 8] = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
+    "Shift+ArrowLeft", "Shift+ArrowRight", "Shift+ArrowUp", "Shift+ArrowDown"]
+
+fn color_grip<Msg: std.Clone>(move v: zrowui_ui.View<Msg>, id: str, label: str, msg: Msg) -> zrowui_ui.View<Msg> {
+    let grip = v.with_test_id(id).with_ax_label(label).with_focusable(true)
+        .with_ax_role(zrowui_core_ax.role_id_from_name("slider").to_u16()).group(id)
+        .on_pointer_down(msg.clone()).on_pointer_move(msg.clone()).on_pointer_up(msg.clone())
+        .on_hover(msg.clone()).on_hover_end(msg.clone())
+    for key in COLOR_ARROWS { grip = grip.on_key(key, msg.clone()) }
+    grip
+}
+
+fn color_thumb<Msg>(k: Kit, group: str, color: zrowui_core_tree.Color, held: bool) -> zrowui_ui.View<Msg> {
+    let d = half(18.0f32 * k.scale)
+    let radius = if k.shape.variant == .Sharp { 0.0f32 } else { d * 0.5f32 }
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).size(d, d).translate(-d * 0.5f32, -d * 0.5f32)
+        .border_radius(radius).background_color(color).border(2.0f32, white(1.0f32)).pointer_events(.None)
+        .shadow(0.0f32, 0.0f32, 2.0f32, 1.0f32, black(0.28f32)).scale(if held { 1.1f32 } else { 1.0f32 }), [])
+        .with_key("thumb").when_group(group, .FocusVisible, zrowui_ui.Style.new().outline(2.0f32, 1.0f32, k.theme.focus))
+        .with_transition(spring(.Fast).only(zrowui_engine.MOTION_TRANSFORM))
+}
+
+fn color_area<Msg: std.Clone>(k: Kit, p: ColorPicker, outer: f32, send: fn(move ColorAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let radius = nested_radius(outer, PANEL_PAD * k.scale, 0.0f32)
+    let pure = hsv_to_rgb(Hsv { h: p.hue, s: 1.0f64, v: 1.0f64 })
+    let sheet = overlay_inset().border_radius(radius).pointer_events(.None)
+    let id = "${p.id}-area"
+    let kids: Vec<zrowui_ui.View<Msg>> = [
+        zrowui_ui.box_view<Msg>(sheet.clone().background_gradient([0.0f32, 0.5f32], [1.0f32, 0.5f32],
+            [zrowui_ui.GradientStop.at(white(1.0f32), 0.0f32), zrowui_ui.GradientStop.at(pure, 1.0f32)]), []),
+        zrowui_ui.box_view<Msg>(sheet.background_gradient([0.5f32, 0.0f32], [0.5f32, 1.0f32],
+            [zrowui_ui.GradientStop.at(black(0.0f32), 0.0f32), zrowui_ui.GradientStop.at(black(1.0f32), 1.0f32)]), []),
+    ]
+    if p.ghost is .Some(at) {
+        let d = half(18.0f32 * k.scale)
+        kids.push(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).size(d, d)
+            .left_pct(at[0] * 100.0f32).top_pct(at[1] * 100.0f32).translate(-d * 0.5f32, -d * 0.5f32)
+            .border_radius(if k.shape.variant == .Sharp { 0.0f32 } else { d * 0.5f32 })
+            .border(2.0f32, white(0.55f32)).pointer_events(.None), []).with_key("ghost").with_enter(zrowui_engine.EnterMotion.fade()))
+    }
+    kids.push(color_thumb<Msg>(k, id, p.solid(), p.held == .Some(.Area)).merge_style(zrowui_ui.Style.new()
+        .left_pct((p.saturation * 100.0f64).to_f32()).top_pct(((1.0f64 - p.value) * 100.0f64).to_f32())))
+    let box_style = zrowui_ui.Style.new().height(half(AREA_HEIGHT * k.scale)).border_radius(radius).cursor(.Crosshair).flex_shrink(0.0f32)
+    color_grip<Msg>(zrowui_ui.box_view<Msg>(box_style, move kids), id,
+        "Saturation ${percent(p.saturation)}, brightness ${percent(p.value)}", send(.Part(.Area)))
+}
+
+fn color_rail<Msg: std.Clone>(
+    k: Kit, p: ColorPicker, part: ColorPart, share: f64, label: str, thumb: zrowui_core_tree.Color,
+    move paint: Vec<zrowui_ui.View<Msg>>, send: fn(move ColorAction) -> Msg,
+) -> zrowui_ui.View<Msg> {
+    let d = half(18.0f32 * k.scale)
+    let thick = half(8.0f32 * k.scale)
+    let tall = half(24.0f32 * k.scale)
+    let id = if part == .Hue { "${p.id}-hue" } else { "${p.id}-alpha" }
+    let radius = if k.shape.variant == .Sharp { 0.0f32 } else { thick * 0.5f32 }
+    let rail = zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).left(0.0f32).right(0.0f32)
+        .top((tall - thick) * 0.5f32).height(thick).border_radius(radius).clip(true).pointer_events(.None), move paint)
+    // The run of the thumb stops half a thumb short of each end, see `RAIL_INSET`.
+    let run = zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().height(tall).padding_xy(tall * RAIL_INSET, 0.0f32).cursor(.Pointer).flex_shrink(0.0f32), [
+        move rail,
+        zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().height(tall).pointer_events(.None), [
+            color_thumb<Msg>(k, id, thumb, p.held == .Some(part)).merge_style(zrowui_ui.Style.new()
+                .left_pct((share * 100.0f64).to_f32()).top_pct(50.0f32)),
+        ]),
+    ])
+    color_grip<Msg>(move run, id, label, send(.Part(part)))
+        .on_key("Home", send(.Part(part))).on_key("End", send(.Part(part)))
+}
+
+fn color_format_named(id: str) -> ColorFormat {
+    match id { "RGB" => .Rgb, "HSL" => .Hsl, "OKLCH" => .Oklch, _ => .Hex }
+}
+
+fn color_format_action(move m: MenuAction) -> ColorAction {
+    match m {
+        .Pick(id) => .Format(color_format_named(id)),
+        .Focus(.Item(id)) => .FocusFormat(color_format_named(id)),
+        .Focus(.Last) => .FocusFormat(.Oklch),
+        .Focus(_) => .FocusFormat(.Hex),
+        .Close => .Formats(false),
+        _ => .Formats(true),
+    }
+}
+
+fn color_formats<Msg>(k: Kit, p: ColorPicker, width: f32, send: fn(move ColorAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let items = [MenuItem.new(f.label(), f.label()).with_checked(f == p.format) for f in [ColorFormat.Hex, ColorFormat.Rgb, ColorFormat.Hsl, ColorFormat.Oklch]]
+    let state = MenuState.new()
+    if p.menu { state.open = true; state.cursor = .Item(p.menu_at.label()) }
+    let props = MenuProps.new("${p.id}-format", "Color format", move items, state).with_width(width)
+    select<MenuAction>(k, props, { move m => m }).map(color_format_action).map(send)
+}
+
+fn color_number<Msg: std.Clone>(k: Kit, p: ColorPicker, index: u64, send: fn(move ColorAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let f = p.field(index)
+    let shown = if index == ALPHA_FIELD { "${f.shown()}%" } else { f.shown() }
+    if p.draft is .Some(d) { if d.index == index { shown = d.text.clone() } }
+    let props = InputProps.new("${p.id}-field-$index", shown, f.label)
+    let editor = input_editor<Msg>(k, props, send(.ChannelInput(index)))
+        .merge_style(zrowui_ui.Style.new().padding_xy(half(4.0f32 * k.scale), 0.0f32).text_align(.Center).tabular_nums())
+        .on_submit(send(.CommitChannel)).on_blur(send(.CommitChannel)).on_key("Escape", send(.CancelChannel))
+        .select_on_focus()
+    for key in ["ArrowUp", "ArrowDown", "Shift+ArrowUp", "Shift+ArrowDown"] { editor = editor.on_key(key, send(.Channel(index))) }
+    input_box<Msg>(k, props, move editor)
+        .merge_style(zrowui_ui.Style.new().flex_grow(1.0f32).flex_shrink(1.0f32).flex_basis(0.0f32))
+        .tooltip(f.label, zrowui_ui.AnchoredPlacement.above())
+}
+
+fn color_inputs<Msg: std.Clone>(k: Kit, p: ColorPicker, send: fn(move ColorAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let gap = half(4.0f32 * k.scale)
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    if p.format == .Hex {
+        gap = k.size.gap
+        let typed = p.hex_text.trim()
+        let from = if typed.starts_with("#") { 1u64 } else { 0u64 }
+        let props = InputProps.new("${p.id}-hex", typed[from..typed.len()].upper(), "Hex color").with_invalid(p.hex_invalid)
+        let editor = input_editor<Msg>(k, props, send(.HexInput))
+            .merge_style(zrowui_ui.Style.new().padding_tblr(0.0f32, half(8.0f32 * k.scale), 0.0f32, half(4.0f32 * k.scale)).tabular_nums())
+            .on_submit(send(.CommitHex)).on_blur(send(.CommitHex))
+        let mark = text<Msg>(k, "#", .Body, k.theme.muted_foreground).merge_style(zrowui_ui.Style.new().padding_left(half(10.0f32 * k.scale)))
+        kids.push(input_frame<Msg>(k, props, k.shape.input, [move mark, move editor])
+            .merge_style(zrowui_ui.Style.new().height(k.size.control).flex_grow(1.0f32).flex_shrink(1.0f32).flex_basis(0.0f32)))
+    } else {
+        for i in 0u64..ALPHA_FIELD { kids.push(color_number<Msg>(k, p, i, send)) }
+    }
+    kids.push(color_number<Msg>(k, p, ALPHA_FIELD, send))
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(gap).align_items(.Center), move kids)
+}
+
+fn color_swatches<Msg>(k: Kit, p: ColorPicker, send: fn(move ColorAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let current = p.color()
+    let edge = half(28.0f32 * k.scale)
+    let pad = half(4.0f32 * k.scale)
+    let radius = std.f32.min(k.shape.container, edge * 0.5f32 + pad)
+    let cells: Vec<zrowui_ui.View<ColorAction>> = []
+    for i in 0u64..p.swatches.len() {
+        let color = p.swatches[i].color
+        let selected = color == current
+        let band = zrowui_ui.box_view<ColorAction>(zrowui_ui.Style.new().position(.Absolute).inset(2.0f32)
+            .border_radius(nested_radius(radius, 2.0f32, 0.0f32)).background_color(k.theme.foreground)
+            .opacity(if selected { 1.0f32 } else { 0.0f32 }).pointer_events(.None), []).with_transition(tween(.Fast))
+        cells.push(zrowui_ui.box_view<ColorAction>(zrowui_ui.Style.new().padding(pad).border_radius(radius).flex_shrink(0.0f32),
+            [move band, color_tile<ColorAction>(k, color, edge, nested_radius(radius, pad, 0.0f32))])
+            .with_key("swatch-$i").with_test_id("${p.id}-swatch-$i").with_role("button")
+            .with_ax_label("${p.swatches[i].name} ${format_color(color, .Hex)}").with_state(.Selected, selected)
+            .tooltip(p.swatches[i].name, zrowui_ui.AnchoredPlacement.above()))
+    }
+    let props = FluidListProps.new("${p.id}-swatches").with_axis(.XY).with_gap(0.0f32).with_gap_click(.Exact)
+    props.radius = .Some(radius)
+    fluid_list<ColorAction>(k, props, p.over, move cells, { move m => ColorAction.Swatches(m) })
+        .merge_style(zrowui_ui.Style.new().margin(-pad)).with_ax_label("Swatches").with_role("group")
+        .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus)).map(send)
+}
+
+fn color_body<Msg: std.Clone>(k: Kit, p: ColorPicker, outer: f32, send: fn(move ColorAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let solid = p.solid()
+    let gap = half(8.0f32 * k.scale)
+    let width = half(PANEL_WIDTH * k.scale)
+    let sweep: Vec<zrowui_ui.GradientStop> = []
+    for i in 0u64..7u64 {
+        let h = i.to_f64() * 60.0f64
+        sweep.push(zrowui_ui.GradientStop.at(hsv_to_rgb(Hsv { h: h, s: 1.0f64, v: 1.0f64 }), i.to_f32() / 6.0f32))
+    }
+    let hue_paint = zrowui_ui.box_view<Msg>(overlay_inset(), [])
+        .with_background_gradient([0.0f32, 0.5f32], [1.0f32, 0.5f32], sweep.view_of())
+    let clear_paint = zrowui_ui.box_view<Msg>(overlay_inset().background_gradient([0.0f32, 0.5f32], [1.0f32, 0.5f32],
+        [zrowui_ui.GradientStop.at(alpha_f(solid, 0.0f32), 0.0f32), zrowui_ui.GradientStop.at(solid, 0.98f32)]), [])
+    let rails = zrowui_ui.col<Msg>(zrowui_ui.Style.new(), [
+        color_rail<Msg>(k, p, .Hue, p.hue / 360.0f64, "Hue ${std.f64.round(p.hue).to_i64()} degrees",
+            hsv_to_rgb(Hsv { h: p.hue, s: 1.0f64, v: 1.0f64 }), [move hue_paint], send),
+        color_rail<Msg>(k, p, .Alpha, p.alpha, "Alpha ${percent(p.alpha)}", solid,
+            [checker<Msg>(k, width - PANEL_PAD * 2.0f32 * k.scale, half(8.0f32 * k.scale)), move clear_paint], send),
+    ])
+    let half_width = std.f32.floor((width - PANEL_PAD * 2.0f32 * k.scale - gap) * 0.5f32)
+    let reset = button<Msg>(k, ButtonProps.new("Reset").with_variant(.Ghost).with_icon(.RotateCcw)
+        .with_disabled(p.color() == p.initial), send(.Reset)).with_test_id("${p.id}-reset")
+        .merge_style(zrowui_ui.Style.new().width(half_width))
+    let kids: Vec<zrowui_ui.View<Msg>> = [
+        color_area<Msg>(k, p, outer, send),
+        move rails,
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(gap), [color_formats<Msg>(k, p, half_width, send), move reset]),
+        color_inputs<Msg>(k, p, send),
+    ]
+    if p.hex_invalid && p.format == .Hex {
+        kids.push(text<Msg>(k, "Use 3, 4, 6 or 8 hex digits.", .Caption, invalid_ink(k)).with_test_id("${p.id}-hex-error"))
+    }
+    if !p.swatches.is_empty() { kids.push(color_swatches<Msg>(k, p, send)) }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(gap).padding(PANEL_PAD * k.scale), move kids)
+}
+
+/// The picker as a panel in the page.
+pub fn color_picker<Msg: std.Clone>(k: Kit, p: ColorPicker, send: fn(move ColorAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let raised = k.above(2u32)
+    elevated<Msg>(k, 2u32, .Some(1u32), [color_body<Msg>(raised, p, k.shape.container, send)])
+        .merge_style(zrowui_ui.Style.new().width(half(PANEL_WIDTH * k.scale)).align_self(.Start).flex_shrink(0.0f32))
+        .with_test_id(p.id).with_role("group").with_ax_label("Color picker")
+}
+
+/// A field with the colour in it that opens the panel. With `remove` it gets a second segment that takes the colour away.
+pub fn color_picker_popover<Msg: std.Clone>(
+    k: Kit, p: ColorPicker, label: str, remove: Option<Msg>, send: fn(move ColorAction) -> Msg,
+) -> zrowui_ui.View<Msg> {
+    let id = "${p.id}-trigger"
+    let color = p.color()
+    let edge = half((if k.size.variant == .Compact { 16.0f32 } else { 20.0f32 }) * k.scale)
+    let inner = nested_radius(k.shape.button, 2.0f32, 1.0f32)
+    let shown = if color.a == 255u8 { "" } else { percent(p.alpha) }
+    let words: Vec<zrowui_ui.View<Msg>> = []
+    if !label.is_empty() { words.push(text<Msg>(k, label, .Body, k.theme.muted_foreground)) }
+    words.push(color_tile<Msg>(k, color, edge, std.f32.min(inner, edge * 0.5f32)))
+    words.push(zrowui_ui.text<Msg>(format_hex(p.solid()).upper(), text_style(k, .Body, k.theme.foreground).tabular_nums().no_wrap()))
+    if !shown.is_empty() { words.push(zrowui_ui.text<Msg>(shown, text_style(k, .Body, k.theme.muted_foreground).tabular_nums().no_wrap())) }
+    let segment = zrowui_ui.Style.new().align_items(.Center).border_radius(inner).cursor(.Pointer).hover_bg(k.theme.hover).press_bg(k.theme.active)
+    let ring = zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus)
+    let main = zrowui_ui.row<Msg>(segment.clone().align_self(.Stretch).gap(k.size.gap).padding_xy(half(6.0f32 * k.scale), 0.0f32)
+        .background_color(if p.open { k.theme.active } else { zrowui_ui.transparent() }), move words)
+        .with_role("button").with_test_id(id).with_ax_label("$label ${format_color(color, .Hex)}").with_state(.Expanded, p.open)
+        .on_click(if p.open { send(.Close) } else { send(.Open) }).when(.FocusVisible, ring.clone()).with_transition(tween(.Fast))
+    let parts: Vec<zrowui_ui.View<Msg>> = [move main]
+    if remove.clone() is .Some(msg) {
+        let square = k.size.control - 6.0f32
+        parts.push(zrowui_ui.box_view<Msg>(segment.size(square, square).justify_content(.Center),
+            [icon<Msg>(.X, k.size.icon, k.theme.muted_foreground)]).with_role("button").with_test_id("${p.id}-remove")
+            .with_ax_label("Remove $label").on_click(msg.clone()).when(.FocusVisible, ring).with_transition(tween(.Fast)))
+    }
+    let field = zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(k.size.control).align_self(.Start).align_items(.Center)
+        .padding(2.0f32).border(1.0f32, k.theme.border).border_radius(k.shape.button).flex_shrink(0.0f32), move parts)
+    let kids: Vec<zrowui_ui.View<Msg>> = [move field]
+    if p.open {
+        let raised = k.above(2u32)
+        kids.push(popover<Msg>(k, PopupProps.new(id, true).with_width(half(PANEL_WIDTH * k.scale))
+            .with_placement(zrowui_ui.AnchoredPlacement.below().offset(6.0f32)),
+            color_body<Msg>(raised, p, k.popup_shape().container, send), send(.Close)))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().align_self(.Start), move kids)
+}

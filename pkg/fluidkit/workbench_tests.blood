@@ -1,0 +1,128 @@
+namespace zrowui_fluidkit
+
+fn sample_board() -> BoardState {
+    let cols: Vec<BoardColumnData> = [
+        BoardColumnData.new("todo", "To do"),
+        BoardColumnData.new("doing", "In progress"),
+        BoardColumnData.new("done", "Done"),
+    ]
+    let cards: Vec<BoardCardData> = [
+        BoardCardData.new("c1", "First", "Lou", 0u64),
+        BoardCardData.new("c2", "Second", "Yuna", 0u64),
+        BoardCardData.new("c3", "Third", "Alex", 2u64),
+    ]
+    BoardState.new(move cols, move cards)
+}
+
+test "board drop moves a card between columns and ignores unknown drops" {
+    let b = sample_board()
+    let ev = zrowui_ui.UiEvent.empty()
+    ev.drag_data = "c1"
+    assert b.update(.DropColumn(1u64), ev.clone())
+    assert b.column_of("c1") == .Some(1u64)
+    assert b.is_selected("c1")
+    assert b.cards_in(0u64).len() == 1u64
+    assert b.cards_in(1u64).len() == 1u64
+
+    ev.drag_data = "missing"
+    assert !b.update(.DropColumn(2u64), ev.clone())
+    ev.drag_data = "c1"
+    assert !b.update(.DropColumn(99u64), ev)
+}
+
+test "board drop on card orders before or after based on vertical midpoint" {
+    let b = sample_board()
+    let ev = zrowui_ui.UiEvent.empty()
+    ev.drag_data = "c3"
+    ev.box_h = 100.0f32
+    ev.local_y = 20.0f32
+    assert b.update(.DropCard("c2"), ev.clone())
+    let col0 = b.cards_in(0u64)
+    assert col0.len() == 3u64
+    assert col0[0].id == "c1" && col0[1].id == "c3" && col0[2].id == "c2"
+
+    ev.drag_data = "c1"
+    ev.local_y = 80.0f32
+    assert b.update(.DropCard("c2"), ev)
+    let after = b.cards_in(0u64)
+    assert after[0].id == "c3" && after[1].id == "c2" && after[2].id == "c1"
+}
+
+test "board keyboard shifts columns, reorders within column, and respects bounds" {
+    let b = sample_board()
+    let ev = zrowui_ui.UiEvent.empty()
+    assert !b.update(.ShiftCard("c1", false), ev.clone())
+    assert b.update(.ShiftCard("c1", true), ev.clone())
+    assert b.column_of("c1") == .Some(1u64)
+
+    assert !b.update(.ShiftCard("c3", true), ev.clone())
+    assert b.update(.ShiftCard("c3", false), ev.clone())
+    assert b.column_of("c3") == .Some(1u64)
+
+    let col1 = b.cards_in(1u64)
+    assert col1[0].id == "c1" && col1[1].id == "c3"
+    assert !b.update(.StepCard("c1", false), ev.clone())
+    assert b.update(.StepCard("c1", true), ev.clone())
+    let reordered = b.cards_in(1u64)
+    assert reordered[0].id == "c3" && reordered[1].id == "c1"
+    assert !b.update(.StepCard("c1", true), ev)
+}
+
+test "board cycle wraps from last column back to first" {
+    let b = sample_board()
+    let ev = zrowui_ui.UiEvent.empty()
+    assert b.update(.CycleCard("c3"), ev.clone())
+    assert b.column_of("c3") == .Some(0u64)
+    assert b.update(.CycleCard("c3"), ev)
+    assert b.column_of("c3") == .Some(1u64)
+}
+
+fn order_in(b: BoardState, column: u64) -> Vec<str> { [c.id.clone() for c in b.cards_in(column)] }
+
+test "board keeps the drop place under the pointer and drops there" {
+    let b = sample_board()
+    let ev = zrowui_ui.UiEvent.empty()
+    ev.x = 40.0f32
+    ev.y = 60.0f32
+    ev.local_x = 10.0f32
+    ev.local_y = 20.0f32
+    ev.box_w = 200.0f32
+    ev.box_h = 80.0f32
+    assert b.update(.Lift("c3"), ev)
+    ev.local_y = 10.0f32
+    assert b.update(.OverCard("c2"), ev)
+    let .Some(over) = b.drag.clone() else { assert false; return }
+    assert over.column == .Some(0u64) && over.at == 1u64
+    assert !b.update(.OverColumn(0u64), ev)
+    assert b.update(.Carry, ev)
+    let .Some(carried) = b.drag.clone() else { assert false; return }
+    assert carried.x == 30.0f32
+    ev.drag_data = "c3"
+    assert b.update(.DropColumn(0u64), ev)
+    assert order_in(b, 0u64) == ["c1", "c3", "c2"] && b.drag.is_none()
+}
+
+test "board leaves the card where it was when it is let go outside" {
+    let b = sample_board()
+    let ev = zrowui_ui.UiEvent.empty()
+    let _ = b.update(.Lift("c1"), ev)
+    let _ = b.update(.OverColumn(2u64), ev)
+    let _ = b.update(.Settle, ev)
+    assert b.column_of("c1") == .Some(0u64) && b.drag.is_none()
+}
+
+test "board keyboard picks up, carries across columns and puts down, or returns the card" {
+    let b = sample_board()
+    let ev = zrowui_ui.UiEvent.empty()
+    assert !b.update(.CarryColumn(true), ev)
+    ev.from_keyboard = true
+    assert b.update(.Press("c2"), ev) && b.spoken() == "Second, picked up. To do, 2 of 2"
+    assert b.update(.CarryPlace(false), ev) && order_in(b, 0u64) == ["c2", "c1"]
+    assert b.update(.CarryColumn(true), ev) && b.update(.CarryColumn(true), ev) && !b.update(.CarryColumn(true), ev)
+    assert order_in(b, 2u64) == ["c2", "c3"]
+    assert b.update(.PutBack, ev) && order_in(b, 0u64) == ["c1", "c2"] && b.grab.is_none()
+    let _ = b.update(.Press("c1"), ev)
+    let _ = b.update(.CarryColumn(true), ev)
+    let _ = b.update(.Press("c1"), ev)
+    assert b.grab.is_none() && b.column_of("c1") == .Some(1u64) && b.spoken().is_empty()
+}

@@ -1,0 +1,357 @@
+// The calendar and the date field.
+namespace zrowui_fluidkit
+
+struct DayLook {
+    date: Date
+    inside: bool
+    filled: bool
+    /// In the band of a range, and whether the band goes on to each side.
+    banded: bool
+    before: bool
+    after: bool
+    above: bool
+    below: bool
+}
+
+fn day_cell<Msg: std.Clone>(k: Kit, p: DatePicker, look: DayLook, id: str, w: f32, h: f32, column: u32, send: fn(DateAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let d = look.date
+    let open = p.allows(d)
+    let booked = p.is_booked(d)
+    let today = p.today == .Some(d)
+    let radius = std.f32.min(k.shape.bg, std.f32.min(w, h) * 0.5f32)
+    let ink = if look.filled { k.surface() } else if look.inside && open { k.theme.foreground } else { k.theme.muted_foreground }
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    if look.banded {
+        let edge = if k.shape.variant == .Sharp { 0.0f32 } else { 2.0f32 }
+        let left_end = column == 0u32 && look.before
+        let right_end = column == 6u32 && look.after
+        kids.push(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).top(0.0f32).bottom(0.0f32)
+            .left_pct(if look.before { 0.0f32 } else { 50.0f32 }).right_pct(if look.after { 0.0f32 } else { 50.0f32 })
+            .border_radius_each(if left_end && !look.above { edge } else { 0.0f32 }, if right_end && !look.above { edge } else { 0.0f32 },
+                if right_end && !look.below { edge } else { 0.0f32 }, if left_end && !look.below { edge } else { 0.0f32 })
+            .background_color(k.theme.hover).pointer_events(.None), []).with_key("band"))
+    }
+    if look.filled {
+        kids.push(zrowui_ui.box_view<Msg>(overlay_inset().background_color(k.theme.foreground).border_radius(radius).pointer_events(.None), []).with_key("fill"))
+    }
+    let words = text_style(k, .Body, ink).tabular_nums().no_wrap()
+    if today { words = words.font_weight(600u16) }
+    if !open { words = words.opacity(if look.filled { 1.0f32 } else { 0.6f32 }) } else if !look.inside { words = words.opacity(0.7f32) }
+    kids.push(zrowui_ui.text<Msg>("${d.day}", words).with_key("day"))
+    if booked {
+        let digits = if d.day < 10u32 { 1.0f32 } else { 2.0f32 }
+        let long = half((digits * 0.64f32 * 13.0f32 + 4.0f32) * k.scale)
+        kids.push(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).left((w - long) * 0.5f32).top(std.f32.round(h * 0.5f32))
+            .size(long, 1.0f32).background_color(ink).opacity(0.8f32).pointer_events(.None), []).with_key("booked"))
+    }
+    for note in p.notes {
+        if note.date == d && look.inside {
+            kids.push(zrowui_ui.text<Msg>(note.text, text_style(k, .Micro, if look.filled { mix(k.surface(), k.theme.foreground, 0.2f32) } else { k.theme.muted_foreground })
+                .tabular_nums().no_wrap()).with_key("note"))
+        }
+    }
+    if today {
+        let dot = half(4.0f32 * k.scale)
+        kids.push(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).left((w - dot) * 0.5f32).bottom(half(h * 0.12f32))
+            .size(dot, dot).border_radius(dot * 0.5f32).background_color(ink).pointer_events(.None), []).with_key("today"))
+    }
+    let label = "${WEEKDAYS[d.weekday().to_u64()]}, ${d.label()}"
+    if today { label = "$label, today" }
+    if booked { label = "$label, booked" }
+    let v = zrowui_ui.col<Msg>(zrowui_ui.Style.new().size(w, h).flex_shrink(0.0f32).align_items(.Center).justify_content(.Center)
+        .border_radius(radius), move kids)
+        .with_key("d${d.month}-${d.day}").with_test_id(id).with_ax_label(label).with_role("button")
+        .with_state(.Selected, look.filled).with_disabled(!open)
+    if d == p.focused { v = v.when_group(p.id, .FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 2.0f32, k.theme.focus).z_index(1i32)) }
+    if open { v = v.on_click(send(.Pick(d))).with_focusable(false).merge_style(zrowui_ui.Style.new().cursor(.Pointer)) }
+    v.on_hover(send(.Hover(d)))
+}
+
+fn calendar_cell(k: Kit, p: DatePicker) -> f32 {
+    if p.cell is .Some(c) { return half(c * k.scale) }
+    half((if k.size.variant == .Compact { 32.0f32 } else { 36.0f32 }) * k.scale)
+}
+
+/// The fill under the pointer or the keyboard. It glides from cell to cell of one body.
+fn calendar_glide<Msg>(k: Kit, x: f32, y: f32, w: f32, h: f32) -> zrowui_ui.View<Msg> {
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).left(x).top(y).size(w, h).background_color(k.theme.hover)
+        .border_radius(std.f32.min(k.shape.bg, std.f32.min(w, h) * 0.5f32)).pointer_events(.None), []).with_key("lit")
+        .with_transition(spring(.Fast).only(zrowui_engine.MOTION_LAYOUT | zrowui_engine.MOTION_OPACITY))
+        .with_enter(zrowui_engine.EnterMotion.fade()).with_exit(exit_for(.Fast))
+}
+
+fn month_days<Msg: std.Clone>(k: Kit, p: DatePicker, at: u32, headed: bool, send: fn(DateAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let month = p.month.month_start().shift_month(at.to_i32())
+    let cell = calendar_cell(k, p)
+    let side = if p.week_numbers { half(cell * 0.75f32) } else { 0.0f32 }
+    let head = half(28.0f32 * k.scale)
+    let lead = p.column(month)
+    let first = month.shift_days(-lead.to_i32())
+    // One month always shows six weeks and two show as many as the longer one, so the height stays from page to page.
+    let weeks = if p.months == 1u32 { 6u32 } else { p.weeks_of(month) }
+    let span = p.shown_span()
+    let caption = text_style(k, .Caption, k.theme.muted_foreground).no_wrap()
+    let slot = zrowui_ui.Style.new().align_items(.Center).justify_content(.Center).flex_shrink(0.0f32)
+    let lines: Vec<zrowui_ui.View<Msg>> = []
+    if headed {
+        let names: Vec<zrowui_ui.View<Msg>> = []
+        if p.week_numbers { names.push(zrowui_ui.col<Msg>(slot.clone().size(side, head), [zrowui_ui.text<Msg>("Wk", caption.clone())])) }
+        for i in 0u64..7u64 {
+            let name = WEEKDAYS[if p.sunday_first { (i + 6u64) % 7u64 } else { i }]
+            let short = name[0u64..2u64].clone()
+            names.push(zrowui_ui.col<Msg>(slot.clone().size(cell, head), [text<Msg>(k, short, .Caption, k.theme.muted_foreground).with_ax_label(name)]))
+        }
+        lines.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new(), move names))
+    }
+    let body: Vec<zrowui_ui.View<Msg>> = []
+    for week in 0u32..weeks {
+        for column in 0u32..7u32 {
+            let d = first.shift_days((week * 7u32 + column).to_i32())
+            if p.lit == .Some(d) && (p.allows(d) || p.by_key) && (p.months == 1u32 || d.same_month(month)) {
+                body.push(calendar_glide<Msg>(k, side + column.to_f32() * cell, week.to_f32() * cell, cell, cell))
+            }
+        }
+    }
+    for week in 0u32..weeks {
+        let cells: Vec<zrowui_ui.View<Msg>> = []
+        let monday = first.shift_days((week * 7u32).to_i32() + (if p.sunday_first { 1i32 } else { 0i32 }))
+        if p.week_numbers {
+            cells.push(zrowui_ui.col<Msg>(slot.clone().size(side, cell), [zrowui_ui.text<Msg>("${monday.iso_week()}", caption.clone().tabular_nums().opacity(0.75f32))
+                .with_ax_label("Week ${monday.iso_week()}")]))
+        }
+        for column in 0u32..7u32 {
+            let d = first.shift_days((week * 7u32 + column).to_i32())
+            let inside = d.same_month(month)
+            // Two months side by side show each day once.
+            if !inside && p.months > 1u32 { cells.push(zrowui_ui.box_view<Msg>(slot.clone().size(cell, cell), [])); continue }
+            let look = DayLook { date: d, inside: inside, filled: !p.range && p.has_value && d == p.selected,
+                banded: false, before: false, after: false, above: false, below: false }
+            if span is .Some(s) {
+                let up = d.shift_days(-7i32)
+                let down = d.shift_days(7i32)
+                look.filled = d == s.from || d == s.to
+                look.banded = s.has(d) && s.from != s.to
+                look.before = d != s.from
+                look.after = d != s.to
+                look.above = s.has(up) && (p.months == 1u32 || up.same_month(month))
+                look.below = s.has(down) && (p.months == 1u32 || down.same_month(month))
+            }
+            let id = if !inside { "${p.id}-out-${d.iso()}" } else if at == 0u32 { "${p.id}-day-${d.day}" } else { "${p.id}-second-day-${d.day}" }
+            cells.push(day_cell<Msg>(k, p, look, id, cell, cell, column, send))
+        }
+        body.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new(), move cells).with_key("week-$week"))
+    }
+    let room = if p.months == 1u32 || p.stacked { weeks } else { std.num.max(p.weeks_of(p.month), p.weeks_of(p.month.month_start().shift_month(1i32))) }
+    lines.push(zrowui_ui.col<Msg>(zrowui_ui.Style.new().min_height(room.to_f32() * cell), move body).with_key("body-${month.iso()}"))
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().flex_shrink(0.0f32), move lines)
+}
+
+/// Twelve months or twelve years in the place of the days.
+fn month_choice<Msg: std.Clone>(k: Kit, p: DatePicker, width: f32, height: f32, send: fn(DateAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let years = p.choosing == .Years
+    let w = std.f32.floor(width / 3.0f32)
+    let h = half(k.size.control + 4.0f32 * k.scale)
+    let gap = (height - h * 4.0f32) / 4.0f32
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    for r in 0u32..4u32 {
+        let cells: Vec<zrowui_ui.View<Msg>> = []
+        for c in 0u32..3u32 {
+            let i = r * 3u32 + c
+            let year = if years { p.first_year() + i } else { p.month.year }
+            let month = if years { p.month.month } else { i + 1u32 }
+            let first = if years { Date.new(year, 1u32, 1u32) } else { Date.new(year, month, 1u32) }
+            let last = if years { Date.new(year, 12u32, 31u32) } else { Date.new(year, month, 31u32) }
+            let open = year <= 9999u32 && p.clamp_date(first) <= last && p.clamp_date(last) >= first
+            let chosen = p.has_value && p.selected.year == year && (years || p.selected.month == month)
+            let focused = p.focused.year == year && (years || p.focused.month == month)
+            let ink = if chosen { k.surface() } else if open { k.theme.foreground } else { k.theme.muted_foreground }
+            let style = zrowui_ui.Style.new().size(w, h).align_items(.Center).justify_content(.Center).border_radius(k.shape.bg)
+                .background_color(if chosen { k.theme.foreground } else { zrowui_ui.transparent() })
+            if !open { style = style.opacity(0.6f32) }
+            else if !chosen { style = style.hover_bg(k.theme.hover).press_bg(k.theme.active) }
+            let name = if years { "$year" } else { MONTHS[i.to_u64()].clone() }
+            let shown = if years { "$year" } else { short_name(MONTHS[i.to_u64()]) }
+            let v = zrowui_ui.col<Msg>(style, [zrowui_ui.text<Msg>(shown, text_style(k, .Body, ink).tabular_nums().no_wrap())])
+                .with_test_id(if years { "${p.id}-year-$year" } else { "${p.id}-month-$month" }).with_ax_label(name)
+                .with_role("button").with_state(.Selected, chosen).with_disabled(!open).with_transition(tween(.Fast))
+            if focused { v = v.when_group(p.id, .FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus)) }
+            if open {
+                v = v.on_click(if years { send(.PickYear(year)) } else { send(.PickMonth(month)) }).with_focusable(false)
+                    .merge_style(zrowui_ui.Style.new().cursor(.Pointer))
+            }
+            cells.push(move v)
+        }
+        rows.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new(), move cells))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().height(height).gap(gap).padding_xy((width - w * 3.0f32) * 0.5f32, gap * 0.5f32), move rows)
+}
+
+fn calendar_arrow<Msg: std.Clone>(k: Kit, p: DatePicker, next: bool, send: fn(DateAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let unit = match p.choosing { .Days => "month", .Months => "year", .Years => "twelve years" }
+    let label = if next { "Next $unit" } else { "Previous $unit" }
+    let props = ButtonProps.new(label).with_variant(.Ghost).with_icon(if next { .ChevronRight } else { .ChevronLeft })
+        .with_disabled(if next { !p.can_next() } else { !p.can_previous() })
+    let edge = half((if k.size.variant == .Compact { 28.0f32 } else { 32.0f32 }) * k.scale)
+    button_view<Msg>(k, props, if next { send(.Next) } else { send(.Previous) }, true, edge, k.size.icon)
+        .merge_style(zrowui_ui.Style.new().align_self(.Center)).with_test_id(if next { "${p.id}-next" } else { "${p.id}-prev" })
+}
+
+fn calendar_title<Msg: std.Clone>(k: Kit, p: DatePicker, at: u32, send: fn(DateAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let month = p.month.month_start().shift_month(at.to_i32())
+    let style = text_style(k, .Body, k.theme.foreground).font_weight(600u16).tabular_nums().no_wrap()
+    let id = if at == 0u32 { "${p.id}-title" } else { "${p.id}-title-second" }
+    let label = match p.choosing {
+        .Days => month.month_label(),
+        .Months => "${month.year}",
+        .Years => "${p.first_year()} to ${p.first_year() + 11u32}",
+    }
+    let next: DateChoice = match p.choosing { .Days => .Months, .Months => .Years, .Years => .Days }
+    let glyph: IconName = if p.choosing == .Years { .ChevronUp } else { .ChevronDown }
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(half(28.0f32 * k.scale)).align_items(.Center).gap(half(4.0f32 * k.scale)).flex_shrink(0.0f32)
+        .padding_xy(half(8.0f32 * k.scale), 0.0f32).border_radius(k.shape.button).cursor(.Pointer).hover_bg(k.theme.hover).press_bg(k.theme.active),
+        [zrowui_ui.text<Msg>(label, style), icon<Msg>(glyph, k.size.icon - 2.0f32 * k.scale, k.theme.muted_foreground)])
+        .with_test_id(id).with_role("button").with_ax_label("$label, choose month and year").on_click(send(.Choose(next)))
+        .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus)).with_transition(tween(.Fast))
+}
+
+/// The calendar in the page: one or two months, a day or a range. Arrows, Home, End, Page Up and Page Down move, Enter chooses.
+pub fn month_grid<Msg: std.Clone>(k: Kit, p: DatePicker, send: fn(DateAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let cell = calendar_cell(k, p)
+    let side = if p.week_numbers { half(cell * 0.75f32) } else { 0.0f32 }
+    let width = side + cell * 7.0f32
+    let head = half(28.0f32 * k.scale)
+    let caption = zrowui_ui.Style.new().height(cell).margin_bottom(half(4.0f32 * k.scale)).align_items(.Center)
+    let choosing = p.choosing != .Days
+    let count = if choosing { 1u32 } else { p.months }
+    let columns: Vec<zrowui_ui.View<Msg>> = []
+    for at in 0u32..count {
+        let last = at + 1u32 == count
+        let bar: Vec<zrowui_ui.View<Msg>> = [calendar_title<Msg>(k, p, at, send)]
+        if last || p.stacked && at == 0u32 {
+            let tools: Vec<zrowui_ui.View<Msg>> = []
+            if !p.stacked || at == 0u32 {
+                if p.today is .Some(t) {
+                    let end = p.month.shift_month(p.months.to_i32() - 1i32)
+                    let seen = t >= p.month.month_start() && t <= Date.new(end.year, end.month, 31u32)
+                    if !seen && p.in_bounds(t) {
+                        tools.push(button_view<Msg>(k, ButtonProps.new("Today").with_variant(.Ghost), send(.ShowToday), false,
+                            half(28.0f32 * k.scale), k.size.icon).merge_style(zrowui_ui.Style.new().align_self(.Center)).with_test_id("${p.id}-today"))
+                    }
+                }
+                tools.push(calendar_arrow<Msg>(k, p, false, send))
+                tools.push(calendar_arrow<Msg>(k, p, true, send))
+            }
+            bar.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center), move tools))
+        }
+        let body = if choosing { month_choice<Msg>(k, p, width, cell * 6.0f32 + head, send) }
+            else { month_days<Msg>(k, p, at, at == 0u32 || !p.stacked, send) }
+        columns.push(zrowui_ui.col<Msg>(zrowui_ui.Style.new().width(width).flex_shrink(0.0f32),
+            [zrowui_ui.row<Msg>(caption.clone().justify_content(.SpaceBetween), move bar), move body]).with_key("month-$at"))
+    }
+    let gap = half((if p.stacked { 16.0f32 } else { 24.0f32 }) * k.scale)
+    let panel = zrowui_ui.Style.new().align_self(.Start).gap(gap).padding(half(8.0f32 * k.scale)).border_radius(k.shape.container)
+    let v = if p.stacked { zrowui_ui.col<Msg>(panel, move columns) }
+        else { zrowui_ui.row<Msg>(panel, move columns).below(width * 2.0f32 + gap * 3.0f32, zrowui_ui.Style.new().flex_col()) }
+    v.with_test_id("${p.id}-grid").with_role("group").with_ax_label("${p.month.month_label()}, ${p.focused.label()}")
+        .with_focusable(true).group(p.id).on_hover_end(send(.Leave))
+        .on_key("ArrowLeft", send(.MoveDays(-1i32))).on_key("ArrowRight", send(.MoveDays(1i32)))
+        .on_key("ArrowUp", send(.MoveDays(-7i32))).on_key("ArrowDown", send(.MoveDays(7i32)))
+        .on_key("Home", send(.StartOfWeek)).on_key("End", send(.EndOfWeek))
+        .on_key("PageUp", send(.ShiftMonthKeepDay(-1i32))).on_key("PageDown", send(.ShiftMonthKeepDay(1i32)))
+        .on_key("Shift+PageUp", send(.ShiftMonthKeepDay(-12i32))).on_key("Shift+PageDown", send(.ShiftMonthKeepDay(12i32)))
+        .on_key("Enter", send(.SelectFocused)).on_key("Space", send(.SelectFocused))
+        .on_key("Escape", if p.choosing != .Days { send(.Choose(p.choosing)) } else if p.picking.is_some() || !p.open { send(.CancelPick) } else { send(.Dismiss) })
+}
+
+fn date_presets<Msg: std.Clone>(k: Kit, p: DatePicker, send: fn(DateAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let gap = 2.0f32
+    let pad = half(4.0f32 * k.scale)
+    let width = half(152.0f32 * k.scale)
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    if p.lit_preset is .Some(i) {
+        rows.push(calendar_glide<Msg>(k, pad, pad + i.to_f32() * (k.size.control + gap), width - pad * 2.0f32, k.size.control))
+    }
+    for i in 0u64..p.presets.len() {
+        let s = p.presets[i].span
+        let on = if p.range { p.span == .Some(s) } else { p.has_value && p.selected == s.from }
+        let ink = if on || p.lit_preset == .Some(i) { k.theme.foreground } else { k.theme.muted_foreground }
+        rows.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(k.size.control).padding_xy(k.size.item_px, 0.0f32).align_items(.Center)
+            .border_radius(k.shape.bg).cursor(.Pointer).flex_shrink(0.0f32), [weight_label<Msg>(k, p.presets[i].label, .Body, ink, on)])
+            .with_test_id("${p.id}-preset-$i").with_role("button").with_ax_label(p.presets[i].label).with_state(.Selected, on)
+            .on_hover(send(.HoverPreset(i))).on_click(send(.Preset(i)))
+            .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus)))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(gap).width(width).padding(pad).flex_shrink(0.0f32), move rows)
+        .on_hover_end(send(.Leave)).roving(.Vertical).with_role("group").with_ax_label("Presets")
+}
+
+@derive(Copy, Eq, Show)
+pub struct DateFieldProps {
+    pub ghost: bool = false
+    pub clearable: bool = false
+    pub invalid: bool = false
+    pub disabled: bool = false
+}
+
+/// A field that shows the choice and opens the calendar under it.
+pub fn date_picker<Msg: std.Clone>(k: Kit, p: DatePicker, send: fn(DateAction) -> Msg) -> zrowui_ui.View<Msg> {
+    date_field<Msg>(k, p, DateFieldProps {}, send)
+}
+
+pub fn date_field<Msg: std.Clone>(k: Kit, p: DatePicker, f: DateFieldProps, send: fn(DateAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let line = if f.ghost { 0.0f32 } else { 1.0f32 }
+    let pad = if f.ghost { 0.0f32 } else { 2.0f32 }
+    let inner = if f.ghost { k.shape.button } else { nested_radius(k.shape.button, pad, line) }
+    let words = p.text()
+    let empty = words.is_empty()
+    let hint = if p.range { "Pick dates" } else { "Pick a date" }
+    let shown = if empty { hint.clone() } else { words.clone() }
+    let ring = zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus)
+    let segment = zrowui_ui.Style.new().align_items(.Center).align_self(.Stretch).border_radius(inner)
+    if !f.disabled { segment = segment.cursor(.Pointer).hover_bg(k.theme.hover).press_bg(k.theme.active) }
+    let main = zrowui_ui.row<Msg>(segment.clone().flex_grow(1.0f32).min_width(0.0f32).gap(k.size.gap).padding_xy(k.size.px - pad - line, 0.0f32)
+        .background_color(if p.open { k.theme.active } else { zrowui_ui.transparent() }), [
+        icon<Msg>(.Calendar, k.size.icon, k.theme.muted_foreground),
+        zrowui_ui.text<Msg>(shown, text_style(k, .Body, if empty { k.theme.muted_foreground } else { k.theme.foreground })
+            .tabular_nums().no_wrap().ellipsis().min_width(0.0f32).flex_shrink(1.0f32)),
+    ]).with_test_id(p.id).with_role("button").with_ax_label(if empty { hint } else { "$hint, $words" }).with_state(.Expanded, p.open)
+        .with_state(.Invalid, f.invalid).with_disabled(f.disabled).with_transition(tween(.Fast))
+    if !f.disabled {
+        main = main.on_click(send(.Toggle)).when(.FocusVisible, ring.clone())
+        if !p.open { main = main.on_key("ArrowDown", send(.Toggle)) }
+    }
+    let parts: Vec<zrowui_ui.View<Msg>> = [move main]
+    if f.clearable && !empty && !f.disabled {
+        parts.push(zrowui_ui.box_view<Msg>(segment.width(half(28.0f32 * k.scale)).flex_shrink(0.0f32).justify_content(.Center),
+            [icon<Msg>(.X, k.size.icon - 2.0f32 * k.scale, k.theme.muted_foreground)]).with_role("button").with_test_id("${p.id}-clear")
+            .with_ax_label("Clear date").on_click(send(.Clear)).when(.FocusVisible, ring).with_transition(tween(.Fast)))
+    }
+    let least = half((if k.size.variant == .Compact { 128.0f32 } else { 160.0f32 }) * k.scale)
+    let edge = if f.invalid { invalid_ink(k) } else { k.theme.border }
+    let frame = zrowui_ui.Style.new().height(k.size.control).min_width(least).align_items(.Stretch).padding(pad).border_radius(k.shape.button)
+        .opacity(if f.disabled { 0.5f32 } else { 1.0f32 })
+    if !f.ghost { frame = frame.border(line, edge) }
+    let kids: Vec<zrowui_ui.View<Msg>> = [zrowui_ui.row<Msg>(frame, move parts)]
+    if p.open {
+        let raised = k.above(2u32)
+        let inner_pad = half(4.0f32 * k.scale)
+        let parts: Vec<zrowui_ui.View<Msg>> = []
+        if !p.presets.is_empty() {
+            parts.push(date_presets<Msg>(raised, p, send))
+            parts.push(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().width(1.0f32).align_self(.Stretch).flex_shrink(0.0f32)
+                .background_color(k.theme.border), []).below(480.0f32, zrowui_ui.Style.new().hidden(true)))
+        }
+        parts.push(month_grid<Msg>(raised, p, send).autofocus())
+        // On a phone two months and the presets are taller than the window, so they scroll.
+        let page = zrowui_ui.row<Msg>(zrowui_ui.Style.new().padding(inner_pad).gap(inner_pad).flex_shrink(0.0f32), move parts)
+            .below(480.0f32, zrowui_ui.Style.new().flex_col())
+        kids.push(zrowui_ui.col<Msg>(overlay_surface(raised, k.popup_shape().container).max_height_pct(96.0f32), [
+            zrowui_ui.scroll_area<Msg>(zrowui_ui.Style.new().flex_shrink(1.0f32).min_height(0.0f32), [move page])])
+            .anchored_to(p.id, zrowui_ui.AnchoredPlacement.below().offset(6.0f32)).on_top().with_test_id("${p.id}-popover")
+            .key_scope().on_dismiss(send(.Dismiss)).with_key("calendar")
+            .with_transition(spring(.Fast).only(zrowui_engine.MOTION_LOOK))
+            .with_enter(zrowui_engine.EnterMotion.fade().from_scale(0.96f32).from_offset(0.0f32, -4.0f32))
+            .with_exit(zrowui_engine.ExitMotion.fade(tween(.Fast)).to_offset(0.0f32, -4.0f32)))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().align_self(.Start).max_width_pct(100.0f32), move kids)
+}

@@ -1,0 +1,101 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum ChatRole { User, Assistant }
+
+pub struct ChatMessageProps {
+    pub from: ChatRole
+    pub body: str
+    pub time: str = ""
+    pub files: Vec<ChatMessageFile> = []
+    pub thumbnail_size: f32 = 64.0f32
+    pub test_id: str = "chat-message"
+    pub copy_status: InputCopyStatus = .Idle
+    pub arrival: Option<QueueArrival> = .None
+    /// Keep the time and the actions in sight: there is no hover on touch.
+    pub actions_shown: bool = false
+}
+
+pub fn ChatMessageProps.new(from: ChatRole, body: str) -> ChatMessageProps {
+    ChatMessageProps { from: from, body: body.clone() }
+}
+
+pub fn ChatMessageProps.with_time(move p: ChatMessageProps, time: str) -> ChatMessageProps { p.time = time.clone(); p }
+pub fn ChatMessageProps.with_files(move p: ChatMessageProps, move files: Vec<ChatMessageFile>) -> ChatMessageProps { p.files = move files; p }
+pub fn ChatMessageProps.with_thumbnail_size(move p: ChatMessageProps, edge: f32) -> ChatMessageProps { p.thumbnail_size = edge; p }
+pub fn ChatMessageProps.with_test_id(move p: ChatMessageProps, id: str) -> ChatMessageProps { p.test_id = id.clone(); p }
+pub fn ChatMessageProps.with_copy_status(move p: ChatMessageProps, status: InputCopyStatus) -> ChatMessageProps { p.copy_status = status; p }
+pub fn ChatMessageProps.with_arrival(move p: ChatMessageProps, arrival: QueueArrival) -> ChatMessageProps { p.arrival = .Some(arrival); p }
+pub fn ChatMessageProps.with_actions_shown(move p: ChatMessageProps, on: bool) -> ChatMessageProps { p.actions_shown = on; p }
+
+/// Holds its height at rest, so nothing moves when it comes into sight.
+fn message_meta<Msg>(k: Kit, shown: bool, move kids: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    let on = zrowui_ui.Style.new().opacity(1.0f32)
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(half(8.0f32 * k.scale)).padding_xy(half(4.0f32 * k.scale), 0.0f32)
+        .min_height(half(24.0f32 * k.scale)).opacity(if shown { 1.0f32 } else { 0.0f32 }), move kids)
+        .when_group("chat-message", .Hovered, on).when_group("chat-message", .FocusWithin, on)
+        .with_transition(tween(.Moderate).only(zrowui_engine.MOTION_OPACITY))
+}
+
+fn message_frame<Msg>(k: Kit, from: ChatRole, test_id: str, move kids: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    let align: zrowui_ui.Align = if from == .User { .End } else { .Start }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().align_self(align).align_items(align).min_width(0.0f32).max_width_pct(80.0f32).flex_shrink(0.0f32)
+        .gap(half(6.0f32 * k.scale)), move kids)
+        .with_test_id(test_id).group("chat-message").with_role("group").with_ax_label(chat_role_label(from))
+}
+
+pub fn chat_message<Msg: std.Clone>(k: Kit, p: ChatMessageProps, on_copy: Option<Msg>) -> zrowui_ui.View<Msg> {
+    let is_user = p.from == .User
+    let compact = k.size.variant == .Compact
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    if !p.files.is_empty() {
+        let thumbs: Vec<zrowui_ui.View<Msg>> = []
+        for i in 0u64..p.files.len() {
+            thumbs.push(file_thumbnail<Msg>(k, FileThumbnailProps.new(p.files[i]).with_size(p.thumbnail_size)
+                .with_test_id("${p.test_id}-file-$i"), .None).with_key(file_key(p.files[i])))
+        }
+        kids.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().flex_wrap(.Wrap).justify_content(if is_user { .End } else { .Start })
+            .gap(half(6.0f32 * k.scale)), move thumbs))
+    }
+    if !p.body.is_empty() {
+        let bubble = zrowui_ui.Style.new().min_width(0.0f32).max_width_pct(100.0f32)
+        if is_user {
+            bubble = bubble.padding_xy(half((if compact { 12.0f32 } else { 14.0f32 }) * k.scale), half((if compact { 6.0f32 } else { 8.0f32 }) * k.scale))
+                .border_radius(k.shape.bg).background_color(mix(attachment_fill(k.theme.dark), k.surface(), 0.45f32))
+        } else { bubble = bubble.padding_xy(half(4.0f32 * k.scale), 0.0f32) }
+        let words = zrowui_ui.text<Msg>(p.body, text_style(k, .Subtitle, k.theme.foreground).font_weight(400u16)
+            .min_width(0.0f32).white_space(.PreWrap).overflow_wrap(.Anywhere)).selectable().selection_color(k.theme.selection)
+            .with_test_id("${p.test_id}-body")
+        kids.push(zrowui_ui.box_view<Msg>(bubble, [move words]).with_test_id("${p.test_id}-bubble"))
+    }
+    let meta: Vec<zrowui_ui.View<Msg>> = []
+    if is_user && !p.time.is_empty() {
+        meta.push(zrowui_ui.text<Msg>(p.time, text_style(k, .Caption, k.theme.muted_foreground).tabular_nums()).with_test_id("${p.test_id}-time"))
+    }
+    if on_copy.clone() is .Some(msg) {
+        meta.push(copy_button<Msg>(k, "${p.test_id}-copy", "Copy message", p.copy_status, move msg))
+    }
+    if !meta.is_empty() { kids.push(message_meta<Msg>(k, p.actions_shown || p.copy_status != .Idle, move meta)) }
+    let v = message_frame<Msg>(k, p.from, p.test_id, move kids)
+    if p.arrival is .Some(a) {
+        let origin = if is_user { zrowui_ui.Style.new().origin_bottom_right() } else { zrowui_ui.Style.new().origin_bottom_left() }
+        v = v.merge_style(origin).with_transition(spring(.Slow))
+            .with_enter(zrowui_engine.EnterMotion.fade().from_scale(handoff_arrival_scale(a)).from_offset(0.0f32, handoff_arrival_dy(a)))
+    } else { v = v.with_transition(spring(.Moderate).only(zrowui_engine.MOTION_LOOK)) }
+    v
+}
+
+/// A message with a body of its own: code, a card, a running reply.
+pub fn chat_message_custom<Msg>(
+    k: Kit, from: ChatRole, time: str, test_id: str,
+    move body: zrowui_ui.View<Msg>, move actions: Option<zrowui_ui.View<Msg>>,
+) -> zrowui_ui.View<Msg> {
+    let kids: Vec<zrowui_ui.View<Msg>> = [move body]
+    let meta: Vec<zrowui_ui.View<Msg>> = []
+    if from == .User && !time.is_empty() {
+        meta.push(zrowui_ui.text<Msg>(time, text_style(k, .Caption, k.theme.muted_foreground).tabular_nums()))
+    }
+    if move actions is .Some(a) { meta.push(move a) }
+    if !meta.is_empty() { kids.push(message_meta<Msg>(k, false, move meta)) }
+    message_frame<Msg>(k, from, test_id, move kids)
+}

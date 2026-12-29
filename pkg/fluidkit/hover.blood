@@ -1,0 +1,274 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub struct FluidHit {
+    pub axis: FluidAxis = .Y
+    /// Empty space lights the nearest item. Off, only the item under the pointer lights, and the seam between two rows holds.
+    pub nearest: bool = false
+    pub gap_click: GapClick = .Nearest
+}
+
+@derive(Copy, Eq, Show)
+pub enum FluidHoverMsg {
+    Measure(u32, u32),
+    Point(FluidHit),
+    Press(FluidHit),
+    Window,
+    Leave,
+    Focus,
+    Blur,
+    First,
+    Last,
+    Previous,
+    Next,
+}
+
+@derive(Copy, Eq, Show)
+enum HoverOwner {
+    Idle,
+    Keyboard,
+    Pointer(FluidHit, f32, f32),
+}
+
+pub struct FluidHover {
+    rects: Vec<ItemRect>
+    owner: HoverOwner
+    active: Option<u32>
+    session: u64
+    window: Option<[f32; 2]>
+}
+
+pub fn FluidHover.new() -> FluidHover {
+    FluidHover { rects: [], owner: .Idle, active: .None, session: 0u64, window: .None }
+}
+
+pub fn FluidHover.active_index(s: FluidHover) -> Option<u32> { s.active }
+
+/// Everything a list shows that knows its rows' places, such as `selection_fills`.
+pub fn FluidHover.place_signature(s: FluidHover, base: zrowui_ui.Sig) -> zrowui_ui.Sig {
+    let sig = s.signature(base).num(s.rects.len())
+    for r in s.rects { sig = sig.real(r.x).real(r.y).real(r.width).real(r.height).flag(r.disabled) }
+    sig
+}
+
+/// Add the moving fill and keyboard target to a kept list's content signature.
+pub fn FluidHover.signature(s: FluidHover, base: zrowui_ui.Sig) -> zrowui_ui.Sig {
+    let .Some(i) = s.active else { return base.flag(false) }
+    let sig = base.flag(true).num(s.rects.len()).num(i.to_u64()).flag(s.owner is .Keyboard).num(s.session)
+    let .Some(r) = s.rect_of(i) else { return sig.flag(false) }
+    sig.flag(true).real(r.x).real(r.y).real(r.width).real(r.height)
+}
+
+pub fn FluidHover.is_active(s: FluidHover, index: u32) -> bool { s.active == .Some(index) }
+
+pub fn FluidHover.rect_of(s: FluidHover, index: u32) -> Option<ItemRect> {
+    if s.rects.get_cloned(index.to_u64()) is .Some(r) {
+        if r.width > 0.0f32 && r.height > 0.0f32 { return .Some(r) }
+    }
+    .None
+}
+
+fn FluidHover.point(mut s: FluidHover, rule: FluidHit, x: f32, y: f32) {
+    let next = if rule.nearest { pick_nearest(rule.axis, s.rects, x, y) } else { hover_exact(s.rects, x, y, s.active) }
+    let moving = s.owner is .Pointer(_, _, _)
+    if next.is_some() && (s.active.is_none() || (!moving && s.active != next)) { s.session += 1u64 }
+    s.active = next
+    s.owner = .Pointer(rule, x, y)
+}
+
+fn FluidHover.repick(mut s: FluidHover) {
+    if s.owner is .Pointer(rule, x, y) {
+        s.point(rule, x, y)
+    } else if s.active is .Some(i) {
+        if i.to_u64() >= s.rects.len() || !s.rects[i.to_u64()].enabled() { s.active = .None }
+    }
+}
+
+pub fn FluidHover.set_disabled(mut s: FluidHover, index: u32, disabled: bool) {
+    while s.rects.len() <= index.to_u64() { s.rects.push(ItemRect {}) }
+    s.rects[index.to_u64()].disabled = disabled
+    s.repick()
+}
+
+/// A keyboard pick stays put when the list moves under a resting pointer.
+pub fn FluidHover.set_active_index(mut s: FluidHover, index: Option<u32>) {
+    s.owner = .Keyboard
+    s.active = index
+    s.repick()
+}
+
+fn FluidHover.step(mut s: FluidHover, forward: bool, restart: bool) {
+    let n = s.rects.len()
+    if n == 0u64 { return }
+    let i = if forward { n - 1u64 } else { 0u64 }
+    if !restart {
+        if s.active is .Some(current) { i = current.to_u64() }
+    }
+    for _ in 0u64..n {
+        i = if forward { (i + 1u64) % n } else { (i + n - 1u64) % n }
+        if s.rects[i].enabled() {
+            s.set_active_index(.Some(i.to_u32()))
+            return
+        }
+    }
+}
+
+/// Bind this to the host's event update. Only an activation returns a row.
+pub fn FluidHover.update(mut s: FluidHover, move msg: FluidHoverMsg, ev: zrowui_ui.UiEvent) -> Option<u32> {
+    match msg {
+        .Measure(index, count) => {
+            if index >= count { return .None }
+            let i = index.to_u64()
+            if s.rects.len() > count.to_u64() { s.rects.truncate(count.to_u64()) }
+            while s.rects.len() < count.to_u64() { s.rects.push(ItemRect {}) }
+            let off = s.rects[i].disabled
+            s.rects[i] = ItemRect { x: ev.box_x, y: ev.box_y, width: ev.box_w, height: ev.box_h, disabled: off }
+            s.repick()
+        }
+        .Point(rule) => s.point(rule, ev.local_x, ev.local_y),
+        .Press(rule) => {
+            if ev.from_keyboard { return s.active }
+            s.point(rule, ev.local_x, ev.local_y)
+            return hover_press(s.rects, s.active, rule.gap_click, ev.local_x, ev.local_y)
+        }
+        .Window => {
+            if s.window is .Some(old) {
+                if s.owner is .Pointer(rule, x, y) { s.point(rule, x + old[0] - ev.box_x, y + old[1] - ev.box_y) }
+            }
+            s.window = .Some([ev.box_x, ev.box_y])
+        }
+        .Leave => {
+            if s.owner is .Pointer(_, _, _) { s.owner = .Idle; s.active = .None }
+        }
+        .Focus => { if s.active.is_none() { s.step(true, true) } }
+        .Blur => { if s.owner is .Keyboard { s.owner = .Idle; s.active = .None } }
+        .First => s.step(true, true),
+        .Last => s.step(false, true),
+        .Previous => s.step(false, false),
+        .Next => s.step(true, false),
+    }
+    .None
+}
+
+pub struct FluidListProps {
+    pub id: str
+    pub hit: FluidHit = FluidHit {}
+    pub gap: f32 = 2.0f32
+    pub follow_scroll: bool = false
+    pub color: Option<zrowui_core_tree.Color> = .None
+    pub radius: Option<f32> = .None
+    pub tier: SpringTier = .Fast
+    pub snap: bool = false
+}
+
+pub fn FluidListProps.new(id: str) -> FluidListProps { FluidListProps { id: id.clone() } }
+pub fn FluidListProps.with_gap(move p: FluidListProps, gap: f32) -> FluidListProps { p.gap = gap; p }
+pub fn FluidListProps.with_axis(move p: FluidListProps, axis: FluidAxis) -> FluidListProps { p.hit.axis = axis; p }
+pub fn FluidListProps.with_nearest(move p: FluidListProps, on: bool) -> FluidListProps { p.hit.nearest = on; p }
+pub fn FluidListProps.with_gap_click(move p: FluidListProps, gap: GapClick) -> FluidListProps { p.hit.gap_click = gap; p }
+pub fn FluidListProps.with_radius(move p: FluidListProps, r: f32) -> FluidListProps { p.radius = .Some(r); p }
+pub fn FluidListProps.with_follow_scroll(move p: FluidListProps, on: bool) -> FluidListProps { p.follow_scroll = on; p }
+
+/// The fill owns its spring, so the rows themselves never trail a scroll or reflow.
+pub fn fluid_hover_highlight<Msg>(k: Kit, p: FluidListProps, s: FluidHover) -> Option<zrowui_ui.View<Msg>> {
+    let .Some(i) = s.active else { return .None }
+    let .Some(r) = s.rect_of(i) else { return .None }
+    let style = zrowui_ui.Style.new().position(.Absolute).left(r.x).top(r.y).size(r.width, r.height)
+        .background_color(p.color ?? k.theme.hover).border_radius(p.radius ?? k.shape.bg).pointer_events(.None)
+    let travel = if p.snap { fade() } else { spring(p.tier).only(zrowui_engine.MOTION_LAYOUT | zrowui_engine.MOTION_OPACITY) }
+    .Some(zrowui_ui.box_view<Msg>(style, []).with_key("${p.id}-fill-${s.session}").with_test_id("${p.id}-highlight")
+        .with_transition(travel).with_enter(zrowui_engine.EnterMotion.fade()).with_exit(exit_for(.Fast)))
+}
+
+/// The keyboard's mark: it glides with the pick and is there only while the arrow keys, not the pointer, moved it.
+pub fn fluid_focus_ring<Msg>(k: Kit, p: FluidListProps, s: FluidHover) -> Option<zrowui_ui.View<Msg>> {
+    if !(s.owner is .Keyboard) { return .None }
+    let .Some(i) = s.active else { return .None }
+    let .Some(r) = s.rect_of(i) else { return .None }
+    let round = if p.radius is .Some(own) { own + 2.0f32 } else { k.shape.focus_ring }
+    let style = zrowui_ui.Style.new().position(.Absolute).left(r.x - 2.0f32).top(r.y - 2.0f32).size(r.width + 4.0f32, r.height + 4.0f32)
+        .border(1.0f32, k.theme.focus).border_radius(round).pointer_events(.None).z_index(2i32)
+    .Some(zrowui_ui.box_view<Msg>(style, []).with_key("${p.id}-ring").with_test_id("${p.id}-ring")
+        .with_transition(spring(.Fast).only(zrowui_engine.MOTION_LAYOUT | zrowui_engine.MOTION_OPACITY))
+        .with_enter(zrowui_engine.EnterMotion.fade()).with_exit(exit_for(.Fast)))
+}
+
+/// What a row of a `fluid_list` depends on besides its own content. For a row that is `kept`.
+pub fn FluidHover.row_signature(s: FluidHover, base: zrowui_ui.Sig, index: u32, count: u32) -> zrowui_ui.Sig {
+    base.num(index.to_u64()).num(count.to_u64()).flag((s.owner is .Keyboard) && s.is_active(index))
+}
+
+/// Rows are keyed, sized views. Leave clicks on nested controls only. The list owns
+/// the rest of the target, including gaps, and is a single Tab stop.
+pub fn fluid_list<Msg>(
+    k: Kit, p: FluidListProps, s: FluidHover, move rows: Vec<zrowui_ui.View<Msg>>, send: fn(move FluidHoverMsg) -> Msg,
+) -> zrowui_ui.View<Msg> {
+    fluid_list_over<Msg>(k, p, s, [], move rows, send)
+}
+
+/// `fluid_list` with fills under the rows, such as `selection_fills`.
+pub fn fluid_list_over<Msg>(
+    k: Kit, p: FluidListProps, s: FluidHover, move under: Vec<zrowui_ui.View<Msg>>, move rows: Vec<zrowui_ui.View<Msg>>, send: fn(move FluidHoverMsg) -> Msg,
+) -> zrowui_ui.View<Msg> {
+    fluid_list_parts<Msg>(k, p, s, move under, [], move rows, send)
+}
+
+/// The caption of a group of rows. It stands over the row `before` and takes no part in the hover.
+pub struct FluidLabel {
+    pub before: u32
+    pub text: str
+}
+
+pub fn FluidLabel.new(before: u32, text: str) -> FluidLabel { FluidLabel { before: before, text: text.clone() } }
+
+/// One list in named groups: the highlight and the arrow keys go through all of them.
+pub fn fluid_list_grouped<Msg>(
+    k: Kit, p: FluidListProps, s: FluidHover, labels: Vec<FluidLabel>, move rows: Vec<zrowui_ui.View<Msg>>, send: fn(move FluidHoverMsg) -> Msg,
+) -> zrowui_ui.View<Msg> {
+    fluid_list_parts<Msg>(k, p, s, [], labels, move rows, send)
+}
+
+fn fluid_label<Msg>(k: Kit, p: FluidListProps, l: FluidLabel) -> zrowui_ui.View<Msg> {
+    let top = if l.before == 0u32 { 4.0f32 } else { 16.0f32 }
+    zrowui_ui.text<Msg>(l.text, text_style(k, .Caption, k.theme.muted_foreground).no_wrap().flex_shrink(0.0f32)
+        .padding_tblr(top * k.scale, k.size.item_px, 6.0f32 * k.scale, k.size.item_px).pointer_events(.None))
+        .with_key("${p.id}-label-${l.text}").with_role("heading")
+}
+
+fn fluid_list_parts<Msg>(
+    k: Kit, p: FluidListProps, s: FluidHover, move under: Vec<zrowui_ui.View<Msg>>, labels: Vec<FluidLabel>, move rows: Vec<zrowui_ui.View<Msg>>,
+    send: fn(move FluidHoverMsg) -> Msg,
+) -> zrowui_ui.View<Msg> {
+    let count = rows.len().to_u32()
+    let measured = s.rects.len() == rows.len()
+    let children: Vec<zrowui_ui.View<Msg>> = move under
+    if measured {
+        if fluid_hover_highlight<Msg>(k, p, s) is .Some(fill) { children.push(move fill) }
+    }
+    let i = 0u32
+    for row in move rows {
+        for l in labels { if l.before == i { children.push(fluid_label<Msg>(k, p, l)) } }
+        let root = row.root.to_u64()
+        if row.nodes[root].key.is_empty() { row = row.with_key("${p.id}-row-$i") }
+        if row.nodes[root].props.test_id.is_empty() { row = row.with_test_id("${p.id}-$i") }
+        let keep = (s.owner is .Keyboard) && s.is_active(i)
+        children.push(row.on_layout(send(.Measure(i, count))).keep_in_view(keep))
+        i += 1u32
+    }
+    if measured {
+        if fluid_focus_ring<Msg>(k, p, s) is .Some(ring) { children.push(move ring) }
+    }
+    let style = zrowui_ui.Style.new().gap(p.gap).cursor(.Pointer).flex_shrink(0.0f32)
+    let list = match p.hit.axis {
+        .Y => zrowui_ui.col<Msg>(style, move children),
+        .X => zrowui_ui.row<Msg>(style, move children),
+        .XY => zrowui_ui.row<Msg>(style.flex_wrap(.Wrap), move children),
+    }
+    if p.hit.axis != .X { list = list.on_key("ArrowDown", send(.Next)).on_key("ArrowUp", send(.Previous)) }
+    if p.hit.axis != .Y { list = list.on_key("ArrowRight", send(.Next)).on_key("ArrowLeft", send(.Previous)) }
+    if p.follow_scroll { list = list.on_window_layout(send(.Window)) }
+    list.with_key("${p.id}-$count").with_test_id(p.id)
+        .on_hover(send(.Point(p.hit))).on_pointer_move(send(.Point(p.hit))).on_hover_end(send(.Leave))
+        .on_focus(send(.Focus)).on_blur(send(.Blur)).on_key("Home", send(.First)).on_key("End", send(.Last))
+        .on_click(send(.Press(p.hit)))
+}

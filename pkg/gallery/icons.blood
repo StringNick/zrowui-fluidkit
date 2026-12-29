@@ -1,0 +1,114 @@
+namespace fluid_gallery
+
+@derive(Copy, Eq, Show)
+pub struct IconsState {
+    pub selected: zrowui_fluidkit.IconName
+    pub hovered: Option<zrowui_fluidkit.IconName>
+    pub locked: bool
+}
+
+pub fn IconsState.new() -> IconsState {
+    IconsState { selected: .BookOpen, hovered: .None, locked: false }
+}
+
+pub enum IconsMsg {
+    Pick(zrowui_fluidkit.IconName),
+    Hover(zrowui_fluidkit.IconName),
+    Leave(zrowui_fluidkit.IconName),
+    ToggleLock,
+}
+
+pub fn update_icons(mut s: IconsState, move msg: IconsMsg) {
+    match msg {
+        .Pick(name) => { s.selected = name }
+        .Hover(name) => { s.hovered = .Some(name) }
+        .Leave(name) => { if s.hovered == .Some(name) { s.hovered = .None } }
+        .ToggleLock => { s.locked = !s.locked }
+    }
+}
+
+fn icons_preview(k: zrowui_fluidkit.Kit, s: IconsState) -> zrowui_ui.View<Msg> {
+    let t = k.theme
+    let provider = zrowui_fluidkit.IconProvider.new().with_glyph("folder", zrowui_fluidkit.IconGlyph.lucide(s.selected))
+    let mark = provider.apply<Msg>(zrowui_fluidkit.icon<Msg>(.Folder, 28.0f32 * k.scale, t.accent_text))
+    let name = zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(2.0f32), [
+        zrowui_fluidkit.text<Msg>(k, "Field notes", .Subtitle, t.foreground),
+        zrowui_fluidkit.text<Msg>(k, s.selected.label(), .Caption, t.muted_foreground).with_test_id("icons-name"),
+    ])
+    let action = if s.locked { "Allow edits" } else { "Lock edits" }
+    let lock = zrowui_ui.View.new<Msg>(.Button).with_style(zrowui_ui.Style.new().flex_row().align_items(.Center)
+        .height(k.size.control).padding_xy(k.size.px, 0.0f32).gap(k.size.gap).border_radius(k.shape.button)
+        .background_color(t.tint).hover_bg(t.tint_hover).press_bg(t.active).cursor(.Pointer))
+        .with_children([
+            zrowui_fluidkit.swapping_icon<Msg>(.LockOpen, .Lock, s.locked, k.size.icon, t.foreground),
+            zrowui_fluidkit.text<Msg>(k, if s.locked { "Locked" } else { "Editable" }, .Body, t.foreground),
+        ]).on_click(.Icons(.ToggleLock)).with_ax_label(action).with_test_id("icons-lock")
+        .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 1.0f32, t.focus))
+        .tooltip(action, zrowui_ui.AnchoredPlacement.above())
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(k.size.px).flex_wrap(.Wrap), [
+        zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().background_color(t.accent).border_radius(k.shape.container)
+            .padding(k.size.px), [move mark]).with_test_id("icons-preview"),
+        move name, zrowui_ui.spacer<Msg>(1.0f32), move lock,
+    ])
+}
+
+fn icons_cell(k: zrowui_fluidkit.Kit, s: IconsState, name: zrowui_fluidkit.IconName) -> zrowui_ui.View<Msg> {
+    let t = k.theme
+    let selected = s.selected == name
+    let edge = k.size.control + 4.0f32 * k.scale
+    let id = "icons-${name.key_name()}"
+    let layers: Vec<zrowui_ui.View<Msg>> = []
+    if s.hovered == .Some(name) {
+        layers.push(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).inset(0.0f32)
+            .background_color(t.hover).border_radius(k.shape.item).pointer_events(.None), [])
+            .with_layout_id_transition("icons-hover", zrowui_fluidkit.spring(.Moderate)))
+    }
+    let ink = if selected { t.accent_text } else { t.foreground }
+    layers.push(zrowui_fluidkit.thickening_icon<Msg>(name, k.size.icon + 2.0f32 * k.scale, ink, selected, "glyph").with_key("icon"))
+    let style = zrowui_ui.Style.new().size(edge, edge).align_items(.Center).justify_content(.Center)
+        .border_radius(k.shape.item).cursor(.Pointer).press_bg(t.active)
+    if selected { style = style.background_color(t.accent).press_bg(t.accent_hover) }
+    zrowui_ui.View.new<Msg>(.Button).with_style(style).with_children(move layers).group("glyph")
+        .with_key(id).with_test_id(id).with_ax_label(name.label()).with_state(.Selected, selected)
+        .on_hover(.Icons(.Hover(name))).on_hover_end(.Icons(.Leave(name))).on_click(.Icons(.Pick(name)))
+        .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 1.0f32, t.focus))
+        .tooltip(name.label(), zrowui_ui.AnchoredPlacement.above())
+}
+
+pub fn IconsState.sig(s: IconsState, base: zrowui_ui.Sig) -> zrowui_ui.Sig {
+    base.text(s.selected.key_name()).flag(s.locked).text(if s.hovered is .Some(n) { n.key_name() } else { "" })
+}
+
+fn icons_grid(k: zrowui_fluidkit.Kit, mut s: State, base: zrowui_ui.Sig) -> zrowui_ui.View<Msg> {
+    let cells: Vec<zrowui_ui.View<Msg>> = []
+    let now = s.icons
+    for name in zrowui_fluidkit.icon_names() {
+        let key = "icons-${name.key_name()}"
+        let sig = base.flag(now.selected == name).flag(now.hovered == .Some(name))
+        cells.push(if s.keeps_part(key, sig) { zrowui_ui.kept<Msg>(key) } else { icons_cell(k, now, name) })
+    }
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().flex_wrap(.Wrap).gap(4.0f32 * k.scale).justify_content(.Center), move cells).roving(.Both).with_ax_label("Icons")
+}
+
+pub fn icons_page(k: zrowui_fluidkit.Kit, mut s: State) -> zrowui_ui.View<Msg> {
+    let base = s.kit_sig()
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    rows.push(if s.keeps_part("notebook", base.text(s.icons.selected.key_name()).flag(s.icons.locked)) { zrowui_ui.kept<Msg>("notebook") } else {
+        section(k, "Swapping icons", "Lock the notebook to see one glyph turn into the other. Its cover shows the icon you pick below.", icons_preview(k, s.icons)).with_key("notebook")
+    })
+    rows.push(if s.keeps_part("glyphs", s.icons.sig(base)) { zrowui_ui.kept<Msg>("glyphs") } else {
+        section(k, "All icons", "Hover to see a name. The stroke grows heavier on hover and stays so when chosen.", icons_grid(k, mut s, base)).with_key("glyphs")
+    })
+    stack(move rows)
+}
+
+test "icons keep the current hover and notebook selection across lock changes" {
+    let s = IconsState.new()
+    update_icons(mut s, .Hover(.Star))
+    update_icons(mut s, .Hover(.Heart))
+    update_icons(mut s, .Leave(.Star))
+    assert s.hovered == .Some(.Heart)
+    update_icons(mut s, .Pick(.Heart))
+    update_icons(mut s, .ToggleLock)
+    assert s.locked && s.selected == .Heart
+}

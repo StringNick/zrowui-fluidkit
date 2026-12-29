@@ -1,0 +1,139 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum SizeVariant { Default, Compact }
+
+@derive(Copy, Eq, Show)
+pub enum TypeRole { Display, Title, Subtitle, Body, Caption, Micro }
+
+@derive(Copy, Eq, Show)
+pub struct TypePair {
+    pub size: f32
+    pub line_height: f32
+}
+
+@derive(Copy, Eq, Show)
+pub struct TypeScale {
+    pub display: TypePair
+    pub title: TypePair
+    pub subtitle: TypePair
+    pub body: TypePair
+    pub caption: TypePair
+    pub micro: TypePair
+}
+
+@derive(Copy, Eq, Show)
+pub struct Size {
+    pub variant: SizeVariant
+    pub control: f32
+    pub segment_item: f32
+    pub segment_pad: f32
+    pub px: f32
+    pub item_px: f32
+    pub item_py: f32
+    pub gap: f32
+    pub icon: f32
+    pub r#type: TypeScale
+}
+
+pub fn Size.pair(s: Size, role: TypeRole) -> TypePair {
+    match role {
+        .Display => s.r#type.display,
+        .Title => s.r#type.title,
+        .Subtitle => s.r#type.subtitle,
+        .Body => s.r#type.body,
+        .Caption => s.r#type.caption,
+        .Micro => s.r#type.micro,
+    }
+}
+
+pub fn half(n: f32) -> f32 { std.f32.round(n * 2.0f32) * 0.5f32 }
+
+fn size_pair(font: f32, line: f32, scale: f32) -> TypePair {
+    TypePair { size: half(font * scale), line_height: half(line * scale) }
+}
+
+pub fn Size.new(variant: SizeVariant, scale: f32) -> Size {
+    match variant {
+        .Default => Size {
+            variant: variant, control: half(36.0f32 * scale),
+            segment_item: half(28.0f32 * scale), segment_pad: half(4.0f32 * scale),
+            px: half(12.0f32 * scale), item_px: half(8.0f32 * scale), item_py: half(8.0f32 * scale),
+            gap: half(8.0f32 * scale), icon: half(16.0f32 * scale),
+            r#type: TypeScale {
+                display: size_pair(28.0f32, 34.0f32, scale),
+                title: size_pair(16.0f32, 22.0f32, scale),
+                subtitle: size_pair(14.0f32, 20.0f32, scale),
+                body: size_pair(13.0f32, 20.0f32, scale),
+                caption: size_pair(12.0f32, 16.0f32, scale),
+                micro: size_pair(11.0f32, 14.0f32, scale),
+            },
+        },
+        .Compact => Size {
+            variant: variant, control: half(28.0f32 * scale),
+            segment_item: half(24.0f32 * scale), segment_pad: half(2.0f32 * scale),
+            px: half(10.0f32 * scale), item_px: half(6.0f32 * scale), item_py: half(5.0f32 * scale),
+            gap: half(4.0f32 * scale), icon: half(14.0f32 * scale),
+            r#type: TypeScale {
+                display: size_pair(24.0f32, 30.0f32, scale),
+                title: size_pair(15.0f32, 20.0f32, scale),
+                subtitle: size_pair(13.0f32, 18.0f32, scale),
+                body: size_pair(12.0f32, 18.0f32, scale),
+                caption: size_pair(11.0f32, 14.0f32, scale),
+                micro: size_pair(10.0f32, 12.0f32, scale),
+            },
+        },
+    }
+}
+
+pub fn Kit.with_size(move k: Kit, variant: SizeVariant) -> Kit {
+    k.size = Size.new(variant, k.scale)
+    k
+}
+
+/// Zoom is absolute. Always start from the preset, not a rounded size.
+pub fn Kit.with_scale(move k: Kit, scale: f32) -> Kit {
+    k.scale = std.f32.clamp(scale, 0.5f32, 3.0f32)
+    k.size = Size.new(k.size.variant, k.scale)
+    k
+}
+
+@derive(Copy, Eq, Show)
+pub enum ShapeVariant { Pill, Rounded, Sharp }
+
+@derive(Copy, Eq, Show)
+pub struct Shape {
+    pub variant: ShapeVariant
+    pub item: f32
+    pub bg: f32
+    pub focus_ring: f32
+    pub merged_bg: f32
+    pub container: f32
+    pub button: f32
+    pub input: f32
+}
+
+pub fn Shape.new(variant: ShapeVariant) -> Shape {
+    let (item, merged, container) = match variant {
+        .Rounded => (8.0f32, 8.0f32, 12.0f32),
+        .Pill => (20.0f32, 16.0f32, 24.0f32),
+        .Sharp => (1.0f32, 1.0f32, 1.0f32),
+    }
+    Shape {
+        variant: variant, item: item, bg: item, focus_ring: item + 2.0f32,
+        merged_bg: merged, container: container, button: item, input: item,
+    }
+}
+
+pub fn Kit.with_shape(move k: Kit, variant: ShapeVariant) -> Kit {
+    k.shape = Shape.new(variant)
+    k
+}
+
+pub fn Kit.popup_shape(k: Kit) -> Shape {
+    if k.shape.variant == .Pill { Shape.new(.Rounded) } else { k.shape }
+}
+
+pub fn nested_radius(outer: f32, inset: f32, border: f32) -> f32 {
+    std.f32.max(0.0f32, outer - inset - border)
+}

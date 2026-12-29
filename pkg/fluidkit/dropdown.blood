@@ -1,0 +1,77 @@
+namespace zrowui_fluidkit
+
+fn dropdown_trigger(k: Kit, p: MenuProps) -> zrowui_ui.View<MenuAction> {
+    let props = ButtonProps.new(p.label).with_variant(.Tertiary).with_disabled(p.disabled).with_active(p.state.open).with_icon_end(.ChevronDown)
+    if p.icon is .Some(name) { props = props.with_icon(name) }
+    // A click on a menu that hover opened keeps it.
+    let action: MenuAction = if p.state.open && !p.state.peeked { .Close } else { .Open(.First) }
+    let trigger = button<MenuAction>(k, props, action).with_test_id(p.id).with_state(.Expanded, p.state.open)
+        .with_ax_role(zrowui_core_ax.role_id_from_name("menuButton").to_u16())
+    if !p.disabled { trigger = trigger.on_key("ArrowDown", .Open(.First)).on_key("ArrowUp", .Open(.Last)) }
+    if p.open_on_hover && !p.disabled { trigger = trigger.on_hover(.Enter).on_hover_end(.Leave) }
+    trigger
+}
+
+fn dropdown_layer(k: Kit, p: MenuProps, input_id: Option<u32>) -> zrowui_ui.View<MenuAction> {
+    let raised = popup_kit(k)
+    let place = PopupProps.new(p.id, true).with_width(p.width)
+    let body = match input_id {
+        .Some(id) => command_body(raised, p, id, .Search).on_key("Escape", .Close),
+        .None => menu_body(raised, p, .Popup),
+    }
+    if p.state.peeked { return popover<MenuAction>(k, place, body.on_hover(.Enter).on_hover_end(.Leave), .Close) }
+    popup<MenuAction>(k, place, move body, .Close)
+}
+
+pub fn dropdown<Msg>(k: Kit, p: MenuProps, emit: fn(move MenuAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let kids: Vec<zrowui_ui.View<MenuAction>> = [dropdown_trigger(k, p)]
+    if p.state.open { kids.push(dropdown_layer(k, p, .None)) }
+    zrowui_ui.col<MenuAction>(zrowui_ui.Style.new().align_self(.Start), move kids).map(emit)
+}
+
+pub fn dropdown_search<Msg>(k: Kit, p: MenuProps, input_id: u32, emit: fn(move MenuAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let kids: Vec<zrowui_ui.View<MenuAction>> = [dropdown_trigger(k, p)]
+    if p.state.open { kids.push(dropdown_layer(k, p, .Some(input_id))) }
+    zrowui_ui.col<MenuAction>(zrowui_ui.Style.new().align_self(.Start), move kids).map(emit)
+}
+
+/// The same menu under a trigger of your own. The trigger must have `p.id` as its test id.
+pub fn dropdown_from<Msg>(k: Kit, p: MenuProps, move trigger: zrowui_ui.View<Msg>, emit: fn(move MenuAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let kids: Vec<zrowui_ui.View<Msg>> = [trigger.with_test_id(p.id).with_state(.Expanded, p.state.open)]
+    if p.state.open { kids.push(dropdown_layer(k, p, .None).map(emit)) }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().align_self(.Start), move kids)
+}
+
+fn submenu_is_tight(room: f32, wanted: f32) -> bool { room > 0.0f32 && room < wanted * 0.75f32 }
+
+/// Anchor to the parent's row id, e.g. "files-item-move". The first row lines up with that row.
+/// Drive it with a `MenuBranch` for the dwell and the safe triangle.
+pub fn dropdown_sub<Msg>(k: Kit, p: MenuProps, anchor: str, emit: fn(move MenuAction) -> Msg) -> zrowui_ui.View<Msg> {
+    if !p.state.open { return overlay_hidden<Msg>() }
+    // Beside the row a panel is squeezed into what the window leaves. Too little, and it stands under the row at its full width.
+    let tight = submenu_is_tight(p.state.room, p.width * k.scale)
+    let place = if tight { zrowui_ui.AnchoredPlacement.below().align(.End).offset(2.0f32) } else { zrowui_ui.AnchoredPlacement.right().offset(6.0f32) }
+    let pos = PopupProps.new(anchor, true).with_width(p.width).with_placement(place)
+    let body = menu_body(popup_kit(k), p, .Popup).on_key("ArrowLeft", .Close)
+    popover<MenuAction>(k, pos, move body, .Close).merge_style(zrowui_ui.Style.new().margin_top(if tight { 0.0f32 } else { -4.0f32 })).on_window_layout(.Place).map(emit)
+}
+
+/// The native context event reports window points and the keyboard invocation separately.
+pub fn context_menu<Msg>(k: Kit, p: MenuProps, point: Option<zrowui_ui.Point>, move target: zrowui_ui.View<Msg>, emit: fn(move MenuAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let area = target.with_test_id(p.id).with_focusable(true)
+        .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus))
+        .on_context_menu(emit(.Open(.First)))
+        .on_key("Shift+F10", emit(.Open(.First)))
+    if !p.state.open { return area }
+    area = area.merge_style(zrowui_ui.Style.new().background_color(k.theme.active))
+    let anchor = p.id.clone()
+    if point is .Some(pt) {
+        anchor = "${p.id}-pointer"
+        let pin = zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).size(1.0f32, 1.0f32).left(pt.x).top(pt.y), [])
+            .with_test_id(anchor).on_top()
+        area = area.child(move pin)
+    }
+    let pos = PopupProps.new(anchor, true).with_width(p.width).with_placement(zrowui_ui.AnchoredPlacement.below().offset(2.0f32))
+    let layer = popup<MenuAction>(k, pos, menu_body(popup_kit(k), p, .Popup), .Close)
+    area.child(layer.map(emit))
+}

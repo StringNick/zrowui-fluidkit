@@ -1,0 +1,244 @@
+namespace fluid_gallery
+
+// The frame around the pages: the list at the side, the bar at the top, the head of a page and the stages its examples stand on.
+
+/// From this width on the sidebar stands beside the page. Under it, it is a drawer.
+const SIDEBAR_FROM: f32 = 840.0f32
+const NARROW: f32 = 620.0f32
+
+/// Small controls that stand side by side: no field, spacer or column wants the rest of the width. They look best in the middle of a stage.
+fn stands_loose(v: zrowui_ui.View<Msg>) -> bool {
+    let root = v.nodes[v.root.to_u64()]
+    if root.kind == .Button { return true }
+    if root.style.get_flex_dir() != .Some(.Row) || root.style.get_width().is_some() { return false }
+    if (root.style.get_flex_grow() ?? 0.0f32) > 0.0f32 || root.style.get_justify_content().is_some() { return false }
+    for c in root.children {
+        let kid = v.nodes[c.to_u64()].style
+        if (kid.get_flex_grow() ?? 0.0f32) > 0.0f32 || kid.get_rare().sizes_pct != zrowui_ui.Style.new().get_rare().sizes_pct { return false }
+    }
+    true
+}
+
+/// The bordered ground of an example. Small controls stand in its middle, everything else has its full width.
+pub fn stage(k: zrowui_fluidkit.Kit, move content: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    let ground = zrowui_ui.Style.new().min_width(0.0f32).min_height(112.0f32).justify_content(.Center).padding(28.0f32)
+        .border(1.0f32, zrowui_fluidkit.faded(k.theme.border, 0.7f32)).border_radius(k.shape.container)
+    let inside = if stands_loose(content) {
+        content.merge_style(zrowui_ui.Style.new().align_self(.Center).max_width_pct(100.0f32).justify_content(.Center))
+    } else { move content }
+    zrowui_ui.col<Msg>(ground, [move inside]).below(NARROW, zrowui_ui.Style.new().padding(16.0f32))
+}
+
+/// A block that looks best at its own width, in the middle of a stage.
+pub fn narrow(width: f32, move content: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().width_pct(100.0f32).max_width(width).min_width(0.0f32).align_self(.Center), [move content])
+}
+
+fn section_head(k: zrowui_fluidkit.Kit, title: str, description: str) -> zrowui_ui.View<Msg> {
+    let intro: Vec<zrowui_ui.View<Msg>> = [zrowui_fluidkit.text<Msg>(k, title, .Title, k.theme.foreground).with_role("heading")]
+    if !description.is_empty() {
+        intro.push(zrowui_fluidkit.text<Msg>(k, description, .Body, k.theme.muted_foreground).merge_style(zrowui_ui.Style.new().max_width(600.0f32 * k.scale)))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(4.0f32), move intro)
+}
+
+pub fn section(k: zrowui_fluidkit.Kit, title: str, description: str, move content: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(16.0f32).flex_shrink(0.0f32).min_width(0.0f32), [
+        section_head(k, title, description), stage(k, move content),
+    ])
+}
+
+/// A section without a stage, for a block that brings its own frame.
+pub fn bare_section(k: zrowui_fluidkit.Kit, title: str, description: str, move content: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(16.0f32).flex_shrink(0.0f32).min_width(0.0f32), [
+        section_head(k, title, description), move content,
+    ])
+}
+
+pub fn stack(move children: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(44.0f32).flex_shrink(0.0f32).min_width(0.0f32), move children)
+}
+
+fn nav_event(move m: zrowui_fluidkit.FluidHoverMsg) -> Msg { .Nav(move m) }
+
+fn nav_row(k: zrowui_fluidkit.Kit, p: Page, selected: bool) -> zrowui_ui.View<Msg> {
+    let ink = if selected { k.theme.foreground } else { k.theme.muted_foreground }
+    let cells: Vec<zrowui_ui.View<Msg>> = []
+    if selected {
+        cells.push(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).inset(0.0f32)
+            .background_color(k.theme.active).border_radius(k.shape.item).pointer_events(.None), [])
+            .with_layout_id_transition("current", zrowui_fluidkit.spring(.Moderate)))
+    }
+    cells.push(zrowui_fluidkit.thickening_icon<Msg>(p.glyph(), 16.0f32, ink, selected, "").with_key("glyph"))
+    cells.push(zrowui_fluidkit.weight_label<Msg>(k, p.title(), .Body, ink, selected).with_key("label"))
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(30.0f32).padding_xy(8.0f32, 0.0f32).gap(10.0f32).align_items(.Center).cursor(.Pointer), move cells)
+        .with_key("nav-$p").with_test_id("nav-$p").with_role("link").with_ax_label(p.title()).with_state(.Selected, selected).keep_in_view(selected)
+}
+
+fn nav_search(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let style = zrowui_fluidkit.text_style(k, .Body, k.theme.foreground).flex_grow(1.0f32).flex_basis(0.0f32).min_width(0.0f32).align_self(.Stretch).clip(true)
+    let editor = zrowui_ui.text_field<Msg>("search", s.query, "Search", style).with_key("search-${s.finds}").with_ax_label("Search components")
+        .placeholder_color(k.theme.muted_foreground).selection_color(k.theme.selection).caret_color(k.theme.foreground)
+        .on_change(.Search).on_submit(.First)
+    if s.finds > 0u64 { editor = editor.autofocus().select_on_focus() }
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(32.0f32).align_items(.Center).gap(8.0f32).padding_tblr(0.0f32, 7.0f32, 0.0f32, 9.0f32)
+        .border(1.0f32, k.theme.border).border_radius(k.shape.input).clip(true), [
+        zrowui_fluidkit.icon<Msg>(.Search, 14.0f32, k.theme.muted_foreground), move editor,
+        zrowui_fluidkit.key_caps<Msg>(k, ["⌘", "K"], false).merge_style(zrowui_ui.Style.new().pointer_events(.None)),
+    ]).when(.Hovered, zrowui_ui.Style.new().background_color(k.theme.hover))
+        .when(.FocusWithin, zrowui_ui.Style.new().border_color(zrowui_fluidkit.alpha_f(k.theme.foreground, 0.4f32)))
+        .with_transition(zrowui_fluidkit.tween(.Fast)).with_test_id("search-box")
+}
+
+fn nav_head(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().padding_tblr(18.0f32, 12.0f32, 10.0f32, 12.0f32).gap(16.0f32).flex_shrink(0.0f32), [
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(9.0f32).align_items(.Center).padding_xy(8.0f32, 0.0f32), [
+            zrowui_fluidkit.icon<Msg>(.Layers, 18.0f32, k.theme.foreground),
+            zrowui_fluidkit.text<Msg>(k, "Fluid Functionalism", .Subtitle, k.theme.foreground),
+        ]), nav_search(k, s),
+    ])
+}
+
+fn navigation(k: zrowui_fluidkit.Kit, mut s: State, full: bool) -> zrowui_ui.View<Msg> {
+    s.nav_parts.begin(full || s.built_drawer != s.drawer)
+    s.built_drawer = s.drawer
+    let look = zrowui_ui.Sig.new().flag(s.dark)
+    let head = if s.nav_parts.keeps("head", look.text(s.query).num(s.finds)) { zrowui_ui.kept<Msg>("head") } else { nav_head(k, s).with_key("head") }
+    let found = matching(s.query)
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    let labels: Vec<zrowui_fluidkit.FluidLabel> = []
+    let group = "Overview"
+    let count = found.len().to_u32()
+    for i in 0u32..count {
+        let p = found[i.to_u64()]
+        if p.group() != group {
+            group = p.group()
+            labels.push(zrowui_fluidkit.FluidLabel.new(i, group))
+        }
+        let key = "nav-$p"
+        let sig = s.nav.row_signature(look.flag(p == s.page), i, count)
+        // The list is keyed by its length, so a row of a shorter one is not there yet.
+        rows.push(if s.nav_parts.keeps(key, sig) { zrowui_ui.kept<Msg>(key).with_test_id(key) } else { nav_row(k, p, p == s.page) })
+    }
+    let results = if rows.is_empty() {
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().padding_xy(8.0f32, 10.0f32).gap(2.0f32), [
+            zrowui_fluidkit.text<Msg>(k, "No results", .Body, k.theme.foreground),
+            zrowui_fluidkit.text<Msg>(k, "Try a component name, such as Switch.", .Caption, k.theme.muted_foreground),
+        ])
+    } else {
+        zrowui_fluidkit.fluid_list_grouped<Msg>(k, zrowui_fluidkit.FluidListProps.new("nav").with_gap(1.0f32), s.nav, labels, move rows, nav_event)
+            .with_role("navigation").with_ax_label("Components")
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().width(248.0f32).flex_shrink(0.0f32).background_color(k.theme.surface2), [
+        move head,
+        zrowui_fluidkit.scroll_area<Msg>(k, zrowui_fluidkit.ScrollAreaProps { fades: true, fade_reach: 16.0f32 }, zrowui_ui.Style.new().flex_grow(1.0f32)
+            .flex_basis(0.0f32).min_height(0.0f32).padding_tblr(4.0f32, 12.0f32, 24.0f32, 12.0f32), [move results]).with_focusable(false).with_key("list").with_test_id("nav-scroll"),
+    ]).with_key("sidebar")
+}
+
+fn toolbar_view(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let small = k.with_size(.Compact)
+    let t = k.theme
+    let density = if s.compact { "Compact" } else { "Default" }
+    let shape = match s.shape { .Rounded => "Rounded", .Pill => "Pill", .Sharp => "Sharp" }
+    let place: Vec<zrowui_ui.View<Msg>> = []
+    if s.page != .Overview {
+        place.push(zrowui_fluidkit.text<Msg>(k, s.page.group(), .Body, t.muted_foreground))
+        place.push(zrowui_fluidkit.icon<Msg>(.ChevronRight, 14.0f32, t.muted_foreground))
+    }
+    place.push(zrowui_fluidkit.text<Msg>(k, s.page.title(), .Body, t.foreground))
+    let middle = zrowui_ui.Style.new().align_self(.Center)
+    let all = pages()
+    let at = 0u64
+    for i in 0u64..all.len() { if all[i] == s.page { at = i } }
+    let before: Option<Page> = if at > 0u64 { .Some(all[at - 1u64]) } else { .None }
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(4.0f32).height(48.0f32).flex_shrink(0.0f32).padding_xy(16.0f32, 0.0f32)
+        .border_bottom(1.0f32, zrowui_fluidkit.faded(t.border, 0.7f32)), [
+        zrowui_fluidkit.icon_button<Msg>(small, "Browse components", .Menu, .Default, .Drawer).with_test_id("browse").merge_style(middle.clone()).hide_from(SIDEBAR_FROM),
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(6.0f32).padding_xy(8.0f32, 0.0f32), move place).with_ax_label("Current page").hide_below(NARROW),
+        zrowui_ui.spacer<Msg>(1.0f32),
+        // Here and not in the head of the page, which goes away with the page and would take the focus along.
+        page_step(small, before, true), page_step(small, all.get_cloned(at + 1u64), false),
+        zrowui_fluidkit.divider<Msg>(small, .Vertical(16.0f32)).merge_style(zrowui_ui.Style.new().align_self(.Center).margin_xy(6.0f32, 0.0f32)),
+        zrowui_fluidkit.button<Msg>(small, zrowui_fluidkit.ButtonProps.new(density).with_variant(.Ghost).with_icon(.List).with_tooltip("Change density"), .Density).with_test_id("density").merge_style(middle.clone()),
+        zrowui_fluidkit.button<Msg>(small, zrowui_fluidkit.ButtonProps.new(shape).with_variant(.Ghost).with_icon(.Square).with_tooltip("Change corners"), .Shape).with_test_id("shape").merge_style(middle.clone()),
+        zrowui_fluidkit.icon_button<Msg>(small, if s.dark { "Light theme" } else { "Dark theme" }, if s.dark { .Sun } else { .Moon }, .Default, .Theme).with_test_id("theme").merge_style(middle),
+    ])
+}
+
+fn page_step(k: zrowui_fluidkit.Kit, to: Option<Page>, back: bool) -> zrowui_ui.View<Msg> {
+    let glyph: zrowui_fluidkit.IconName = if back { .ArrowLeft } else { .ArrowRight }
+    let label = if to is .Some(p) { p.title() } else if back { "First page" } else { "Last page" }
+    let v = if to is .Some(p) { zrowui_fluidkit.icon_button<Msg>(k, label, glyph, .Default, .Go(p)) }
+        else { zrowui_fluidkit.icon_button<Msg>(k, label, glyph, .Default, .Go(.Overview)).with_disabled(true).merge_style(zrowui_ui.Style.new().opacity(0.4f32)) }
+    v.with_test_id(if back { "page-back" } else { "page-next" }).merge_style(zrowui_ui.Style.new().align_self(.Center))
+}
+
+fn page_head(k: zrowui_fluidkit.Kit, page: Page) -> zrowui_ui.View<Msg> {
+    let title = if page == .Overview { "Fluid Functionalism" } else { page.title() }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(6.0f32).flex_shrink(0.0f32), [
+        zrowui_fluidkit.text<Msg>(k, title, .Display, k.theme.foreground).with_test_id("title").with_role("heading"),
+        zrowui_fluidkit.text<Msg>(k, page.about(), .Body, k.theme.muted_foreground).with_test_id("about"),
+    ])
+}
+
+/// The part `key` of a page, built only when `sig` says that it differs. Inside a page that got the state as `mut`:
+/// `if s.keeps_part("list", sig) { zrowui_ui.kept<Msg>("list") } else { list(k, s).with_key("list") }`.
+pub fn State.keeps_part(mut s: State, key: str, sig: zrowui_ui.Sig) -> bool { s.page_parts.keeps(key, sig) }
+
+/// What a page is made of. The pages that keep their own sections say it themselves; the others are built again with every message of theirs.
+fn page_sig(s: State) -> zrowui_ui.Sig {
+    let sig = s.kit_sig().text(s.page.title())
+    match s.page {
+        .Overview => s.overview.sig(sig)
+        .Hover | .Motion | .Reveal => s.motion.sig(sig).flag(s.reduced)
+        .Typography | .Sizes | .Surfaces => s.system.sig(sig)
+        .Icons => s.icons.sig(sig)
+        _ => sig.num(s.work)
+    }
+}
+
+pub fn gallery(mut s: State, full: bool) -> zrowui_ui.View<Msg> {
+    s.parts.begin(full)
+    let k = s.kit()
+    let chrome = (if s.dark { zrowui_fluidkit.Kit.dark() } else { zrowui_fluidkit.Kit.light() })
+    let bar_sig = zrowui_ui.Sig.new().flag(s.dark).flag(s.compact).text("${s.shape}").text(s.page.title())
+    let toolbar = if s.parts.keeps("toolbar", bar_sig) { zrowui_ui.kept<Msg>("toolbar") } else { toolbar_view(chrome, s).with_key("toolbar") }
+    let name = "page-${s.page}"
+    let page = if s.parts.keeps(name, page_sig(s)) { zrowui_ui.kept<Msg>(name) } else {
+        s.page_parts.begin(full || s.built_page != .Some(s.page))
+        s.built_page = .Some(s.page)
+        let head = if s.keeps_part("head", s.kit_sig()) { zrowui_ui.kept<Msg>("head") } else { page_head(k, s.page).with_key("head") }
+        let room = if s.page == .Overview { 1040.0f32 } else { 832.0f32 }
+        let sheet = zrowui_ui.col<Msg>(zrowui_ui.Style.new().max_width(room).width_pct(100.0f32)
+            .padding_tblr(48.0f32, 32.0f32, 96.0f32, 32.0f32).flex_shrink(0.0f32).gap(36.0f32), [move head, page_body(s.page, k, mut s).with_key("body")])
+            .below(NARROW, zrowui_ui.Style.new().padding_tblr(24.0f32, 16.0f32, 64.0f32, 16.0f32).gap(28.0f32))
+        zrowui_fluidkit.scroll_area<Msg>(chrome, zrowui_fluidkit.ScrollAreaProps { fades: true, fade_reach: 20.0f32 }, zrowui_ui.Style.new().flex_grow(1.0f32)
+            .flex_basis(0.0f32).min_height(0.0f32).align_items(.Center), [move sheet]).with_focusable(false).with_key(name).with_test_id("page").container()
+    }
+    let main = zrowui_ui.col<Msg>(zrowui_ui.Style.new().flex_grow(1.0f32).min_width(0.0f32).flex_basis(0.0f32), [move toolbar, move page]).with_key("content")
+    let children: Vec<zrowui_ui.View<Msg>> = []
+    if s.drawer {
+        children.push(move main)
+        children.push(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).inset(0.0f32)
+            .background_color(zrowui_ui.rgba(0u8, 0u8, 0u8, if s.dark { 204u8 } else { 102u8 })), []).with_key("scrim").with_test_id("scrim").on_click(.Close).with_ax_label("Close the list").with_focusable(false).on_top()
+            .with_transition(zrowui_fluidkit.tween(.Moderate).only(zrowui_engine.MOTION_OPACITY))
+            .with_enter(zrowui_engine.EnterMotion.fade()).with_exit(zrowui_fluidkit.exit_for(.Moderate)))
+        children.push(navigation(chrome, mut s, full).with_key("drawer").with_test_id("drawer")
+            .merge_style(zrowui_ui.Style.new().position(.Absolute).left(0.0f32).top(0.0f32).bottom(0.0f32).border_right(1.0f32, k.theme.border))
+            .on_top().on_dismiss(.Close).key_scope().with_focus_trap(true)
+            .with_transition(zrowui_fluidkit.spring(.Moderate).only(zrowui_engine.MOTION_TRANSFORM))
+            .with_enter(zrowui_engine.EnterMotion.still().from_offset(-248.0f32, 0.0f32))
+            .with_exit(zrowui_engine.ExitMotion.still(zrowui_fluidkit.exit_tween(.Moderate)).to_offset(-248.0f32, 0.0f32)))
+    } else {
+        let sig = s.nav.signature(zrowui_ui.Sig.new().text(s.page.title()).text(s.query).flag(s.dark).num(s.finds))
+        children.push(if s.parts.keeps("sidebar", sig) { zrowui_ui.kept<Msg>("sidebar") } else {
+            navigation(chrome, mut s, full).merge_style(zrowui_ui.Style.new().border_right(1.0f32, zrowui_fluidkit.faded(k.theme.border, 0.7f32))).hide_below(SIDEBAR_FROM)
+        })
+        children.push(move main)
+    }
+    // Without a minimum of zero a low window lets the root grow to its content, and nothing in it scrolls.
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().flex_grow(1.0f32).flex_shrink(1.0f32).min_height(0.0f32).background_color(k.surface()), move children).with_key("gallery").with_test_id("gallery").on_layout(.Room)
+        .on_key("Ctrl+Meta+D", .Theme).on_key("Meta+=", .ZoomIn).on_key("Meta+-", .ZoomOut).on_key("Meta+0", .ResetZoom)
+        .on_key("Meta+K", .Find).on_key("Ctrl+K", .Find)
+}

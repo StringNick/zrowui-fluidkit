@@ -1,0 +1,481 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum NumberMsg {
+    Edit, Commit, Cancel, Increase, Decrease, Min, Max,
+    /// One tenth of a step, and ten steps.
+    IncreaseSmall, DecreaseSmall, IncreaseLarge, DecreaseLarge,
+    /// The pointer went down on a stepper button (true is plus), and came up again.
+    Hold(bool), Release,
+    /// A stepper button was activated: the end of a press, or assistive technology.
+    Tap(bool),
+    /// The label is dragged sideways.
+    ScrubStart, Scrub, ScrubEnd,
+}
+
+pub const NUMBER_HOLD_MS: u64 = 400u64
+pub const NUMBER_REPEAT_MS: u64 = 60u64
+pub const NUMBER_FAST_REPEAT_MS: u64 = 30u64
+const NUMBER_FAST_AFTER: u32 = 20u32
+const NUMBER_SCRUB_PT: f32 = 4.0f32
+
+/// The wait before repeat `n` of a held stepper: a pause, an even pace, then double speed.
+pub fn number_repeat_ms(n: u32) -> u64 {
+    if n == 0u32 { NUMBER_HOLD_MS } else if n < NUMBER_FAST_AFTER { NUMBER_REPEAT_MS } else { NUMBER_FAST_REPEAT_MS }
+}
+
+/// What the pointer does to a number: a held button or a dragged label.
+@derive(Copy, Eq, Show)
+pub struct NumberDrive {
+    held: Option<NumberMsg> = .None
+    taken: bool = false
+    repeats: u32 = 0u32
+    since: Option<u64> = .None
+    scrub: Option<f32> = .None
+}
+
+pub fn NumberDrive.is_holding(d: NumberDrive) -> bool { d.held.is_some() }
+pub fn NumberDrive.is_scrubbing(d: NumberDrive) -> bool { d.scrub.is_some() }
+pub fn NumberDrive.stop(mut d: NumberDrive) { d = NumberDrive {} }
+
+/// Steps that are due by now. A late frame gets the steps it missed, at most eight at once.
+pub fn NumberDrive.tick(mut d: NumberDrive, now_ms: u64) -> u32 {
+    if d.held.is_none() { return 0u32 }
+    let .Some(from) = d.since else { d.since = .Some(now_ms); return 0u32 }
+    if now_ms < from { d.since = .Some(now_ms); return 0u32 }
+    let at = from
+    let due = 0u32
+    while due < 8u32 && now_ms - at >= number_repeat_ms(d.repeats) {
+        at += number_repeat_ms(d.repeats)
+        d.repeats += 1u32
+        due += 1u32
+    }
+    d.since = .Some(if due == 8u32 { now_ms } else { at })
+    due
+}
+
+fn number_sized(up: bool, large: bool, small: bool) -> NumberMsg {
+    if large { if up { .IncreaseLarge } else { .DecreaseLarge } }
+    else if small { if up { .IncreaseSmall } else { .DecreaseSmall } }
+    else if up { .Increase } else { .Decrease }
+}
+
+/// Turns a pointer message into plain steps: which one, and how many.
+fn NumberDrive.take(mut d: NumberDrive, action: NumberMsg, ev: zrowui_ui.UiEvent) -> (NumberMsg, u32) {
+    match action {
+        .Hold(up) => {
+            if ev.button != 0u32 { return (.Cancel, 0u32) }
+            let step = number_sized(up, ev.shift, ev.alt)
+            d = NumberDrive { held: .Some(step), taken: true }
+            (step, 1u32)
+        }
+        .Release => { d.held = .None; (.Cancel, 0u32) }
+        .Tap(up) => {
+            let done = d.taken
+            d.stop()
+            (number_sized(up, ev.shift, ev.alt), if done { 0u32 } else { 1u32 })
+        }
+        .ScrubStart => { if ev.button == 0u32 { d = NumberDrive { scrub: .Some(ev.x) } }; (.Cancel, 0u32) }
+        .ScrubEnd => { d.stop(); (.Cancel, 0u32) }
+        .Scrub => {
+            let .Some(from) = d.scrub else { return (.Cancel, 0u32) }
+            let up = ev.x > from
+            let n = (std.f32.abs(ev.x - from) / NUMBER_SCRUB_PT).to_u32()
+            let moved = n.to_f32() * NUMBER_SCRUB_PT
+            d.scrub = .Some(if up { from + moved } else { from - moved })
+            (number_sized(up, ev.shift, ev.alt), std.num.min(n, 200u32))
+        }
+        _ => { d.held = .None; (action, 1u32) }
+    }
+}
+
+/// Text around the digits, such as "$" or " px", and thousands separators. Typing them back is accepted.
+pub struct NumberFormat {
+    pub prefix: str = ""
+    pub suffix: str = ""
+    pub grouped: bool = false
+}
+
+pub fn NumberFormat.new() -> NumberFormat { NumberFormat {} }
+pub fn NumberFormat.with_prefix(move f: NumberFormat, prefix: str) -> NumberFormat { f.prefix = prefix.clone(); f }
+pub fn NumberFormat.with_suffix(move f: NumberFormat, suffix: str) -> NumberFormat { f.suffix = suffix.clone(); f }
+pub fn NumberFormat.with_groups(move f: NumberFormat, on: bool) -> NumberFormat { f.grouped = on; f }
+
+pub fn NumberFormat.show(f: NumberFormat, digits: str) -> str {
+    let minus = digits.starts_with("-")
+    let body = if minus { digits[1u64..digits.len()].clone() } else { digits.clone() }
+    if f.grouped {
+        let whole = body.len()
+        for i in 0u64..body.len() { if body.byte(i) == 46u8 { whole = i; break } }
+        let out = ""
+        for i in 0u64..whole {
+            if i > 0u64 && (whole - i) % 3u64 == 0u64 { out = "$out," }
+            out = "$out${body[i..i + 1u64]}"
+        }
+        body = "$out${body[whole..body.len()]}"
+    }
+    if minus { "-${f.prefix}$body${f.suffix}" } else { "${f.prefix}$body${f.suffix}" }
+}
+
+/// Drops the decoration and leaves what the parser needs. Unknown letters stay, so they still read as an error.
+pub fn NumberFormat.clean(f: NumberFormat, typed: str) -> str {
+    let raw = typed.trim().clone()
+    let minus = raw.starts_with("-")
+    if minus { raw = raw[1u64..raw.len()].trim().clone() }
+    if !f.prefix.trim().is_empty() && raw.starts_with(f.prefix.trim()) { raw = raw[f.prefix.trim().len()..raw.len()].trim().clone() }
+    if !f.suffix.trim().is_empty() && raw.ends_with(f.suffix.trim()) { raw = raw[0u64..raw.len() - f.suffix.trim().len()].trim().clone() }
+    if f.grouped { raw = std.text.join(raw.split(","), "") }
+    if minus { "-$raw" } else { raw }
+}
+
+const MAX_DECIMALS: u32 = 6u32
+const MAX_SCALED_F64: f64 = 9000000000000000.0f64
+
+fn pow10_i64(decimals: u32) -> i64 {
+    let d = std.num.min(decimals, MAX_DECIMALS)
+    let scale = 1i64
+    let i = 0u32
+    while i < d { scale = scale * 10i64; i = i + 1u32 }
+    scale
+}
+
+fn round_to_i64(n: f64) -> i64 {
+    if n >= 0.0f64 { (n + 0.5f64).to_i64() } else { (n - 0.5f64).to_i64() }
+}
+
+fn parse_scaled(raw: str, decimals: u32) -> Option<i64> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return .None }
+    let parsed: Option<f64> = try std.num.parse_f64(trimmed)
+    if parsed is .Some(n) {
+        if !std.f64.is_finite(n) { return .None }
+        let scaled = n * pow10_i64(decimals).to_f64()
+        if !std.f64.is_finite(scaled) || scaled > MAX_SCALED_F64 || scaled < -MAX_SCALED_F64 { return .None }
+        return .Some(round_to_i64(scaled))
+    }
+    .None
+}
+
+fn format_scaled(scaled: i64, decimals: u32, trim_zeros: bool) -> str {
+    let d = std.num.min(decimals, MAX_DECIMALS)
+    let sign = if scaled < 0i64 { "-" } else { "" }
+    let mag = if scaled < 0i64 { -scaled } else { scaled }
+    if d == 0u32 { return "$sign$mag" }
+    let scale = pow10_i64(d)
+    let whole = mag / scale
+    let frac = mag % scale
+    let digits = "$frac"
+    while digits.len() < d.to_u64() { digits = "0$digits" }
+    if trim_zeros {
+        let end = digits.len()
+        while end > 0u64 && digits.byte(end - 1u64) == 48u8 { end = end - 1u64 }
+        if end == 0u64 { return "$sign$whole" }
+        let buf = std.bytes.Bytes.with_capacity(end)
+        for i in 0u64..end { buf.push_byte(digits.byte(i)) }
+        let trimmed = buf.to_str() catch { _ => digits }
+        return "$sign$whole.$trimmed"
+    }
+    "$sign$whole.$digits"
+}
+
+pub fn format_decimal(value: f64, decimals: u32) -> str {
+    let d = std.num.min(decimals, MAX_DECIMALS)
+    if !std.f64.is_finite(value) { return "0" }
+    let scaled = value * pow10_i64(d).to_f64()
+    if !std.f64.is_finite(scaled) || scaled > MAX_SCALED_F64 || scaled < -MAX_SCALED_F64 { return "0" }
+    format_scaled(round_to_i64(scaled), d, true)
+}
+
+/// True while a user is mid-entry (empty, sign, or trailing decimal point).
+pub fn is_partial_number_draft(raw: str, allow_decimal: bool) -> bool {
+    let s = raw.trim()
+    if s.is_empty() || s == "-" || s == "+" { return true }
+    if allow_decimal && (s == "." || s == "-." || s == "+.") { return true }
+    let start = 0u64
+    let b0 = s.byte(0u64)
+    if b0 == 45u8 || b0 == 43u8 { start = 1u64 }
+    let dots = 0u32
+    let digits = 0u32
+    for i in start..s.len() {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 { digits = digits + 1u32 }
+        else if allow_decimal && b == 46u8 && dots == 0u32 { dots = 1u32 }
+        else { return false }
+    }
+    digits > 0u32 && s.ends_with(".")
+}
+
+fn step_scaled(raw: i64, action: NumberMsg, origin: i64, limit: i64, stride: i64) -> i64 {
+    if limit < origin { return raw }
+    let unit = std.num.max(1i64, stride)
+    let last = (limit - origin) / unit
+    let delta = std.num.clamp(raw, origin, limit) - origin
+    let index = match action {
+        .Min => 0i64,
+        .Max => last,
+        .Increase => if raw < origin { 0i64 } else { delta / unit + 1i64 },
+        .Decrease => if raw > limit { last } else { (delta + unit - 1i64) / unit - 1i64 },
+        _ => (delta + unit / 2i64) / unit,
+    }
+    origin + std.num.clamp(index, 0i64, last) * unit
+}
+
+/// A small or large step is an ordinary one with another stride.
+fn number_stride(action: NumberMsg, stride: i64) -> (NumberMsg, i64) {
+    match action {
+        .IncreaseSmall => (.Increase, std.num.max(1i64, stride / 10i64)),
+        .DecreaseSmall => (.Decrease, std.num.max(1i64, stride / 10i64)),
+        .IncreaseLarge => (.Increase, stride * 10i64),
+        .DecreaseLarge => (.Decrease, stride * 10i64),
+        // Without state there is nothing to repeat: the activation steps, the press itself does not.
+        .Tap(up) => (if up { .Increase } else { .Decrease }, stride),
+        _ => (action, stride),
+    }
+}
+
+/// A tenth or tenfold step walks its own grid from the bound, so the far bound must stay reachable.
+fn number_step(raw: i64, action: NumberMsg, origin: i64, limit: i64, step: i64) -> i64 {
+    let stride = std.num.max(1i64, step)
+    let (plain, unit) = number_stride(action, stride)
+    if unit == stride { return step_scaled(raw, plain, origin, limit, unit) }
+    if limit < origin { return raw }
+    let moved = if plain is .Increase { raw + unit } else { raw - unit }
+    // The last whole step below the limit, never a value off the grid.
+    let last = origin + (limit - origin) / std.num.min(unit, stride) * std.num.min(unit, stride)
+    std.num.clamp(moved, origin, last)
+}
+
+fn number_is_idle(action: NumberMsg) -> bool {
+    match action { .Cancel | .Hold(_) | .Release | .ScrubStart | .Scrub | .ScrubEnd => true, _ => false }
+}
+
+/// Use integer ticks for exact directional stepping. Bounds are anchored to min.
+pub fn number_edit(value: str, action: NumberMsg, typed: str, low: i32, high: i32, step: i32) -> str {
+    if action is .Edit { return typed.clone() }
+    if high < low || number_is_idle(action) { return value.clone() }
+    let raw = std.num.parse_i64(value.trim()) ?? 0i64
+    let next = number_step(raw, action, low.to_i64(), high.to_i64(), step.to_i64())
+    "$next"
+}
+
+/// Exact decimal stepping in scaled integer ticks so fractional bounds never drift.
+pub fn number_decimal_edit(value: str, action: NumberMsg, typed: str, low: f64, high: f64, step: f64, decimals: u32) -> str {
+    if action is .Edit { return typed.clone() }
+    if high < low || number_is_idle(action) { return value.clone() }
+    let d = std.num.min(decimals, MAX_DECIMALS)
+    let scale = pow10_i64(d).to_f64()
+    let origin = round_to_i64(low * scale)
+    let limit = round_to_i64(high * scale)
+    let stride = std.num.max(1i64, round_to_i64(step * scale))
+    let raw = parse_scaled(value, d) ?? origin
+    let next = number_step(raw, action, origin, limit, stride)
+    format_scaled(next, d, true)
+}
+
+pub fn number_draft_invalid(raw: str, low: i32, high: i32) -> bool {
+    if is_partial_number_draft(raw, false) { return false }
+    let n = std.num.parse_i64(raw.trim()) catch { _ => return true }
+    n < low.to_i64() || n > high.to_i64()
+}
+
+pub fn decimal_draft_invalid(raw: str, low: f64, high: f64, decimals: u32) -> bool {
+    if is_partial_number_draft(raw, true) { return false }
+    let d = std.num.min(decimals, MAX_DECIMALS)
+    if parse_scaled(raw, d) is .Some(n) {
+        let scale = pow10_i64(d).to_f64()
+        return n < round_to_i64(low * scale) || n > round_to_i64(high * scale)
+    }
+    true
+}
+
+pub struct NumberFieldState {
+    pub value: i32
+    pub draft: Option<str>
+    pub drive: NumberDrive
+    pub format: NumberFormat
+}
+
+pub fn NumberFieldState.new(value: i32) -> NumberFieldState { NumberFieldState { value: value, draft: .None, drive: NumberDrive {}, format: NumberFormat {} } }
+pub fn NumberFieldState.with_format(move s: NumberFieldState, format: NumberFormat) -> NumberFieldState { s.format = NumberFormat { prefix: format.prefix.clone(), suffix: format.suffix.clone(), grouped: format.grouped }; s }
+pub fn NumberFieldState.display(s: NumberFieldState) -> str { s.draft.clone() ?? s.format.show("${s.value}") }
+pub fn NumberFieldState.is_invalid(s: NumberFieldState, low: i32, high: i32) -> bool {
+    if s.draft is .Some(raw) { return number_draft_invalid(s.format.clean(raw), low, high) }
+    s.value < low || s.value > high
+}
+
+pub fn NumberFieldState.update(mut s: NumberFieldState, action: NumberMsg, typed: str, low: i32, high: i32, step: i32) {
+    if action is .Edit { s.draft = .Some(typed.clone()); return }
+    if number_is_idle(action) && action != .Cancel { return }
+    let base = "${s.value}"
+    if s.draft is .Some(raw) {
+        let value = std.num.parse_i64(s.format.clean(raw)) ?? s.value.to_i64()
+        base = "$value"
+    }
+    s.draft = .None
+    if action is .Cancel { return }
+    let result = number_edit(base, action, typed, low, high, step)
+    s.value = (std.num.parse_i64(result) ?? s.value.to_i64()).to_i32()
+}
+
+/// `update` with the whole event: press-and-hold, the dragged label, and Shift or Alt for a large or small step.
+pub fn NumberFieldState.handle(mut s: NumberFieldState, action: NumberMsg, ev: zrowui_ui.UiEvent, low: i32, high: i32, step: i32) {
+    let (plain, times) = s.drive.take(action, ev)
+    for _ in 0u32..times { s.update(plain, ev.value, low, high, step) }
+}
+
+/// Repeats a held button. True means repaint. Call it while `drive.is_holding()`.
+pub fn NumberFieldState.tick(mut s: NumberFieldState, now_ms: u64, low: i32, high: i32, step: i32) -> bool {
+    let before = s.value
+    let .Some(action) = s.drive.held else { return false }
+    let due = s.drive.tick(now_ms)
+    for _ in 0u32..due { s.update(action, "", low, high, step) }
+    // At the bound there is nothing left to repeat, even if the release never arrives.
+    if due > 0u32 && s.value == before { s.drive.held = .None }
+    s.value != before
+}
+
+pub struct DecimalFieldState {
+    pub value: f64
+    pub draft: Option<str>
+    pub decimals: u32
+    pub drive: NumberDrive
+    pub format: NumberFormat
+}
+
+pub fn DecimalFieldState.new(value: f64, decimals: u32) -> DecimalFieldState {
+    DecimalFieldState { value: value, draft: .None, decimals: std.num.min(decimals, MAX_DECIMALS), drive: NumberDrive {}, format: NumberFormat {} }
+}
+pub fn DecimalFieldState.with_format(move s: DecimalFieldState, format: NumberFormat) -> DecimalFieldState { s.format = NumberFormat { prefix: format.prefix.clone(), suffix: format.suffix.clone(), grouped: format.grouped }; s }
+pub fn DecimalFieldState.display(s: DecimalFieldState) -> str {
+    s.draft.clone() ?? s.format.show(format_decimal(s.value, s.decimals))
+}
+pub fn DecimalFieldState.is_invalid(s: DecimalFieldState, low: f64, high: f64) -> bool {
+    if s.draft is .Some(raw) { return decimal_draft_invalid(s.format.clean(raw), low, high, s.decimals) }
+    s.value < low || s.value > high
+}
+pub fn DecimalFieldState.update(mut s: DecimalFieldState, action: NumberMsg, typed: str, low: f64, high: f64, step: f64) {
+    if action is .Edit { s.draft = .Some(typed.clone()); return }
+    if number_is_idle(action) && action != .Cancel { return }
+    let d = std.num.min(s.decimals, MAX_DECIMALS)
+    let scale = pow10_i64(d).to_f64()
+    let base = format_decimal(s.value, d)
+    if s.draft is .Some(raw) {
+        if parse_scaled(s.format.clean(raw), d) is .Some(n) { base = format_scaled(n, d, true) }
+    }
+    s.draft = .None
+    if action is .Cancel { return }
+    let result = number_decimal_edit(base, action, typed, low, high, step, d)
+    if parse_scaled(result, d) is .Some(next) { s.value = next.to_f64() / scale }
+}
+
+pub fn DecimalFieldState.handle(mut s: DecimalFieldState, action: NumberMsg, ev: zrowui_ui.UiEvent, low: f64, high: f64, step: f64) {
+    let (plain, times) = s.drive.take(action, ev)
+    for _ in 0u32..times { s.update(plain, ev.value, low, high, step) }
+}
+
+pub fn DecimalFieldState.tick(mut s: DecimalFieldState, now_ms: u64, low: f64, high: f64, step: f64) -> bool {
+    let before = s.value
+    let .Some(action) = s.drive.held else { return false }
+    let due = s.drive.tick(now_ms)
+    for _ in 0u32..due { s.update(action, "", low, high, step) }
+    // At the bound there is nothing left to repeat, even if the release never arrives.
+    if due > 0u32 && s.value == before { s.drive.held = .None }
+    s.value != before
+}
+
+fn number_button<Msg>(k: Kit, id: str, up: bool, locked: bool, send: fn(move NumberMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let edge = k.size.segment_item
+    let test_id = if up { "$id.up" } else { "$id.down" }
+    let style = zrowui_ui.Style.new().size(edge, edge).align_items(.Center).justify_content(.Center)
+        .border_radius(nested_radius(k.shape.input, k.size.segment_pad, 0.0f32)).flex_shrink(0.0f32)
+    let v = zrowui_ui.box_view<Msg>(style, [lit_icon<Msg>(k, if up { .Plus } else { .Minus }, k.size.icon, if locked { "" } else { test_id })])
+        .with_role("button").with_ax_label(if up { "Increase" } else { "Decrease" }).with_test_id(test_id).group(test_id)
+        .with_transition(tween(.Fast))
+    if locked {
+        // The release still has to arrive when the last step reached the bound.
+        return v.on_pointer_up(send(.Release)).with_disabled(true).with_focusable(false).merge_style(zrowui_ui.Style.new().opacity(0.5f32))
+    }
+    v.on_pointer_down(send(.Hold(up))).on_pointer_up(send(.Release)).on_click(send(.Tap(up))).with_focusable(false)
+        .merge_style(zrowui_ui.Style.new().cursor(.Pointer).hover_bg(k.theme.hover).press_bg(k.theme.active))
+}
+
+fn number_steps<Msg>(move v: zrowui_ui.View<Msg>, send: fn(move NumberMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    v.on_key("ArrowUp", send(.Increase)).on_key("ArrowDown", send(.Decrease))
+        .on_key("Shift+ArrowUp", send(.IncreaseLarge)).on_key("Shift+ArrowDown", send(.DecreaseLarge))
+        .on_key("Alt+ArrowUp", send(.IncreaseSmall)).on_key("Alt+ArrowDown", send(.DecreaseSmall))
+        .on_key("PageUp", send(.IncreaseLarge)).on_key("PageDown", send(.DecreaseLarge))
+}
+
+/// Digits share one width, so the text does not shake while a button repeats.
+fn number_control_bounded<Msg>(
+    k: Kit, id: str, p: InputProps, spin: bool, at_min: bool, at_max: bool, send: fn(move NumberMsg) -> Msg,
+) -> zrowui_ui.View<Msg> {
+    let locked = p.disabled || p.read_only
+    let editor = input_editor<Msg>(k, p, send(.Edit)).merge_style(zrowui_ui.Style.new().tabular_nums())
+    if !locked {
+        editor = number_steps<Msg>(move editor, send).on_key("Escape", send(.Cancel))
+        if spin {
+            editor = editor.on_submit(send(.Commit)).on_blur(send(.Commit))
+                .on_key("Home", send(.Min)).on_key("End", send(.Max))
+        }
+    }
+    let root = input_frame<Msg>(k, p, k.shape.input, [move editor,
+        number_button<Msg>(k, id, false, locked || at_min, send),
+        number_button<Msg>(k, id, true, locked || at_max, send)])
+        .merge_style(zrowui_ui.Style.new().height(k.size.control).padding_right(k.size.segment_pad - 1.0f32))
+    if spin {
+        root = root.with_role("stepper").with_test_id(id).with_ax_label(p.label).with_state(.Invalid, p.invalid)
+    }
+    root
+}
+
+/// A label that changes its number when dragged sideways, four points a step. Shift takes ten steps, Alt a tenth.
+/// Put it above the field and hide the field's own label.
+pub fn number_scrub<Msg>(k: Kit, id: str, label: str, drive: NumberDrive, disabled: bool, send: fn(move NumberMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let on = drive.is_scrubbing()
+    let ink = if on { k.theme.foreground } else { k.theme.muted_foreground }
+    let v = zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_self(.Start).user_select(false), [weight_label<Msg>(k, label, .Body, ink, on)]).with_test_id(id)
+    if disabled { return v.merge_style(zrowui_ui.Style.new().opacity(0.5f32)) }
+    v.on_pointer_down(send(.ScrubStart)).on_pointer_move(send(.Scrub)).on_pointer_up(send(.ScrubEnd))
+        .merge_style(zrowui_ui.Style.new().cursor(.ResizeEw))
+}
+
+pub fn input_number<Msg>(k: Kit, p: InputProps, send: fn(move NumberMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    number_control_bounded<Msg>(k, p.id, p, false, false, false, send)
+}
+
+pub fn input_number_bounded<Msg>(k: Kit, p: InputProps, at_min: bool, at_max: bool, send: fn(move NumberMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    number_control_bounded<Msg>(k, p.id, p, false, at_min, at_max, send)
+}
+
+pub fn number_field<Msg>(k: Kit, id: str, label: str, s: NumberFieldState, send: fn(move NumberMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let p = InputProps.new("$id-editor", s.display(), label)
+    number_control_bounded<Msg>(k, id, p, true, false, false, send)
+}
+
+pub fn number_field_bounded<Msg>(
+    k: Kit, id: str, p: InputProps, s: NumberFieldState, low: i32, high: i32, send: fn(move NumberMsg) -> Msg,
+) -> zrowui_ui.View<Msg> {
+    let invalid = p.invalid || s.is_invalid(low, high)
+    let props = p.clone().with_invalid(invalid)
+    props.id = "$id-editor"
+    props.value = s.display()
+    let at_min = s.draft.is_none() && s.value <= low
+    let at_max = s.draft.is_none() && s.value >= high
+    number_control_bounded<Msg>(k, id, props, true, at_min, at_max, send)
+}
+
+pub fn decimal_number_field<Msg>(
+    k: Kit, id: str, p: InputProps, s: DecimalFieldState, low: f64, high: f64, send: fn(move NumberMsg) -> Msg,
+) -> zrowui_ui.View<Msg> {
+    let invalid = p.invalid || s.is_invalid(low, high)
+    let props = p.clone().with_invalid(invalid)
+    props.id = "$id-editor"
+    props.value = s.display()
+    let d = std.num.min(s.decimals, MAX_DECIMALS)
+    let scale = pow10_i64(d).to_f64()
+    let cur = round_to_i64(s.value * scale)
+    let at_min = s.draft.is_none() && cur <= round_to_i64(low * scale)
+    let at_max = s.draft.is_none() && cur >= round_to_i64(high * scale)
+    number_control_bounded<Msg>(k, id, props, true, at_min, at_max, send)
+}

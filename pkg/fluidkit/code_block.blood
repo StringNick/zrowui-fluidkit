@@ -1,0 +1,248 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum CodeLineMark { Highlighted, Added, Removed }
+
+/// One-based and inclusive, like the numbers in the gutter.
+@derive(Copy, Eq, Show)
+pub struct CodeLines {
+    pub first: u64
+    pub last: u64
+    pub mark: CodeLineMark
+}
+
+/// The id is the prefix of the test ids. `source` is what the copy button is for; the owner does the copying and sets `copy_status`.
+pub struct CodeBlockProps {
+    pub id: str
+    pub source: str
+    pub language: CodeLanguage
+    pub title: str
+    pub line_numbers: bool
+    pub wrap: bool
+    pub hide_header: bool
+    pub marks: Vec<CodeLines>
+    pub collapse_after: u64
+    pub expanded: bool
+    pub max_height: f32
+    pub copy_status: InputCopyStatus
+}
+
+pub fn CodeBlockProps.new(id: str, language: CodeLanguage, source: str) -> CodeBlockProps {
+    CodeBlockProps { id: id.clone(), source: source.clone(), language: language, title: "", line_numbers: false, wrap: false, hide_header: false,
+        marks: [], collapse_after: 0u64, expanded: false, max_height: 0.0f32, copy_status: .Idle }
+}
+
+/// A file name or a command in the header, in place of the language.
+pub fn CodeBlockProps.with_title(move p: CodeBlockProps, title: str) -> CodeBlockProps { p.title = title.clone(); p }
+pub fn CodeBlockProps.with_line_numbers(move p: CodeBlockProps, on: bool) -> CodeBlockProps { p.line_numbers = on; p }
+pub fn CodeBlockProps.with_wrap(move p: CodeBlockProps, on: bool) -> CodeBlockProps { p.wrap = on; p }
+pub fn CodeBlockProps.with_hidden_header(move p: CodeBlockProps, on: bool) -> CodeBlockProps { p.hide_header = on; p }
+pub fn CodeBlockProps.with_copy_status(move p: CodeBlockProps, status: InputCopyStatus) -> CodeBlockProps { p.copy_status = status; p }
+pub fn CodeBlockProps.with_max_height(move p: CodeBlockProps, height: f32) -> CodeBlockProps { p.max_height = height; p }
+/// Longer code shows this many lines and a button for the rest. 0 shows all.
+pub fn CodeBlockProps.with_collapse(move p: CodeBlockProps, lines: u64, expanded: bool) -> CodeBlockProps {
+    p.collapse_after = lines; p.expanded = expanded; p
+}
+pub fn CodeBlockProps.with_mark(move p: CodeBlockProps, mark: CodeLineMark, first: u64, last: u64) -> CodeBlockProps {
+    p.marks.push(CodeLines { first: first, last: last, mark: mark }); p
+}
+
+pub fn CodeBlockProps.mark_of(p: CodeBlockProps, line: u64) -> Option<CodeLineMark> {
+    let found: Option<CodeLineMark> = .None
+    for m in p.marks { if line >= m.first && line <= m.last { found = .Some(m.mark) } }
+    found
+}
+
+pub fn code_mark_fill(k: Kit, mark: CodeLineMark) -> zrowui_core_tree.Color {
+    match mark {
+        .Highlighted => alpha_f(k.theme.foreground, 0.07f32),
+        .Added => alpha_f(zrowui_ui.hex(0x22c55eu32), if k.theme.dark { 0.13f32 } else { 0.15f32 }),
+        .Removed => alpha_f(zrowui_ui.hex(0xef4444u32), if k.theme.dark { 0.14f32 } else { 0.11f32 }),
+    }
+}
+
+fn code_face(k: Kit) -> zrowui_ui.Style {
+    let pair = k.size.pair(.Caption)
+    text_style(k, .Caption, k.theme.foreground).mono().line_height(half(pair.line_height + 2.0f32 * k.scale))
+}
+
+fn code_runs(k: Kit, tokens: Vec<CodeToken>, start: u64, end: u64) -> Vec<zrowui_ui.TextRun> {
+    let runs: Vec<zrowui_ui.TextRun> = []
+    for t in tokens {
+        if t.end <= start { continue }
+        if t.start >= end { break }
+        let a = std.num.max(t.start, start) - start
+        let b = std.num.min(t.end, end) - start
+        runs.push(zrowui_ui.TextRun.new(a.to_u32(), b.to_u32()).color(code_ink(k, t.kind)))
+    }
+    runs
+}
+
+/// The glyph swap of every copy control, on a 24 pt ghost button. The name stays the same and the result goes to the tooltip.
+pub fn copy_button<Msg>(k: Kit, test_id: str, label: str, status: InputCopyStatus, move msg: Msg) -> zrowui_ui.View<Msg> {
+    let (glyph, ink, tip, state_key) = match status {
+        .Idle => (IconName.Copy, k.theme.muted_foreground, label.clone(), "idle"),
+        .Copied => (IconName.Check, k.theme.foreground, "Copied", "copied"),
+        .Error => (IconName.X, k.theme.destructive, "Copy failed", "error"),
+    }
+    let edge = half(24.0f32 * k.scale)
+    let style = zrowui_ui.Style.new().size(edge, edge).border_radius(std.f32.min(k.shape.button, edge * 0.5f32)).flex_shrink(0.0f32)
+        .align_items(.Center).justify_content(.Center).cursor(.Pointer).hover_bg(k.theme.hover).press_bg(k.theme.active)
+    zrowui_ui.View.new<Msg>(.Button).with_style(style).with_ax_label(tip).with_test_id(test_id)
+        .tooltip(tip, zrowui_ui.AnchoredPlacement.above())
+        .child(icon_swap<Msg>(.Fast, "$test_id-$state_key", icon<Msg>(glyph, half(14.0f32 * k.scale), ink)))
+        .on_click(move msg).when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus))
+        .with_transition(tween(.Fast))
+}
+
+fn code_sign(p: CodeBlockProps, line: u64) -> str {
+    match p.mark_of(line) { .Some(.Added) => "+", .Some(.Removed) => "−", _ => "" }
+}
+
+/// The number and, in a diff, the sign, each in a column of its own.
+fn code_gutter_cells<Msg>(k: Kit, p: CodeBlockProps, line: u64, total: u64) -> Vec<zrowui_ui.View<Msg>> {
+    let em = k.size.pair(.Caption).size
+    let face = code_face(k).color(code_muted(k)).no_wrap().flex_shrink(0.0f32).user_select(false)
+    let out: Vec<zrowui_ui.View<Msg>> = []
+    if p.line_numbers { out.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().width(half("$total".len().to_f32() * em * 0.62f32 + 1.0f32)).justify_content(.End).flex_shrink(0.0f32),
+        [zrowui_ui.text<Msg>("$line", face.clone()).with_ax_label("").with_ax_role(0u16)])) }
+    if code_is_diff(p) { out.push(zrowui_ui.text<Msg>(code_sign(p, line), face.text_align(.Center).width(half(em * 0.9f32)))) }
+    out
+}
+
+fn code_is_diff(p: CodeBlockProps) -> bool {
+    for m in p.marks { if m.mark != .Highlighted { return true } }
+    false
+}
+
+fn code_gutter_shown(p: CodeBlockProps) -> bool { p.line_numbers || code_is_diff(p) }
+
+fn code_bar<Msg>(k: Kit, mark: CodeLineMark, top: f32, height: f32) -> zrowui_ui.View<Msg> {
+    let edge = match mark {
+        .Highlighted => k.theme.foreground,
+        .Added => zrowui_ui.hex(if k.theme.dark { 0x4ade80u32 } else { 0x16a34au32 }),
+        .Removed => zrowui_ui.hex(if k.theme.dark { 0xf87171u32 } else { 0xdc2626u32 }),
+    }
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).left(0.0f32).right(0.0f32).top(top).height(height)
+        .background_color(code_mark_fill(k, mark)).border_left(2.0f32, edge).pointer_events(.None), [])
+}
+
+/// Every line of the plain body is one line high, so the marks and the numbers are placed by arithmetic and the code is one selectable text.
+fn code_plain_body<Msg>(k: Kit, p: CodeBlockProps, lines: Vec<str>) -> zrowui_ui.View<Msg> {
+    let face = code_face(k)
+    let em = k.size.pair(.Caption).size
+    let line_h = half(k.size.pair(.Caption).line_height + 2.0f32 * k.scale)
+    let source = std.text.join(lines, "\n")
+    let tokens = highlight_code(p.language, source)
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    let gutter = code_gutter_shown(p)
+    let numbers: Vec<zrowui_ui.View<Msg>> = []
+    let gap = half(em * 0.5f32)
+    for i in 0u64..lines.len() {
+        if p.mark_of(i + 1u64) is .Some(mark) { kids.push(code_bar<Msg>(k, mark, i.to_f32() * line_h, line_h)) }
+        if gutter { numbers.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(line_h).gap(gap), code_gutter_cells<Msg>(k, p, i + 1u64, lines.len()))) }
+    }
+    if gutter { kids.push(zrowui_ui.col<Msg>(zrowui_ui.Style.new().flex_shrink(0.0f32).padding_left(em), move numbers)) }
+    let runs = code_runs(k, tokens, 0u64, source.len())
+    let code = zrowui_ui.rich_text<Msg>(source, runs.view_of(), face.flex_shrink(0.0f32).white_space(.Pre)).selectable()
+        .selection_color(k.theme.selection).with_test_id("${p.id}-source")
+    let area = scroll_area<Msg>(k, ScrollAreaProps { axes: .X, fades: true, fade_reach: 16.0f32 * k.scale },
+        zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(0.0f32).min_width(0.0f32).padding_xy(em, 0.0f32), [move code])
+        .with_test_id("${p.id}-scroll").with_ax_label(if p.title.is_empty() { p.language.title() } else { p.title.clone() })
+    kids.push(move area)
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().min_width(0.0f32).flex_shrink(0.0f32), move kids)
+}
+
+fn code_wrapped_body<Msg>(k: Kit, p: CodeBlockProps, lines: Vec<str>) -> zrowui_ui.View<Msg> {
+    let face = code_face(k)
+    let em = k.size.pair(.Caption).size
+    let source = std.text.join(lines, "\n")
+    let tokens = highlight_code(p.language, source)
+    let gutter = code_gutter_shown(p)
+    let at = 0u64
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..lines.len() {
+        let end = at + lines[i].len()
+        let cells: Vec<zrowui_ui.View<Msg>> = []
+        if gutter { cells = code_gutter_cells<Msg>(k, p, i + 1u64, lines.len()) }
+        let runs = code_runs(k, tokens, at, end)
+        cells.push(zrowui_ui.rich_text<Msg>(if lines[i].is_empty() { " " } else { lines[i].clone() }, runs.view_of(),
+            face.clone().flex_grow(1.0f32).flex_basis(0.0f32).min_width(0.0f32).white_space(.PreWrap).overflow_wrap(.Anywhere)))
+        let row = zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(em).padding_xy(em, 0.0f32).align_items(.Start), move cells)
+        if p.mark_of(i + 1u64) is .Some(mark) { row = row.merge_style(zrowui_ui.Style.new().background_color(code_mark_fill(k, mark))) }
+        rows.push(move row)
+        at = end + 1u64
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().min_width(0.0f32).flex_shrink(0.0f32), move rows)
+}
+
+fn code_lines(source: str) -> Vec<str> {
+    let body = source.replace("\r\n", "\n").replace("\t", "    ")
+    if body.ends_with("\n") { body = body[0u64..body.len() - 1u64].clone() }
+    body.split("\n")
+}
+
+/// `toggle` is for code that `with_collapse` cuts. Without `copy` there is no button.
+pub fn code_panel<Msg: std.Clone>(k: Kit, p: CodeBlockProps, copy: Option<Msg>, toggle: Option<Msg>) -> zrowui_ui.View<Msg> {
+    let em = k.size.pair(.Caption).size
+    let line_h = half(k.size.pair(.Caption).line_height + 2.0f32 * k.scale)
+    let lines = code_lines(p.source)
+    let total = lines.len()
+    let cut = p.collapse_after > 0u64 && total > p.collapse_after + 1u64 && toggle.is_some()
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    let heading = if p.title.is_empty() { p.language.title() } else { p.title.clone() }
+    let button: Option<zrowui_ui.View<Msg>> = if copy.clone() is .Some(msg) {
+        .Some(copy_button<Msg>(k, "${p.id}-copy", "Copy code", p.copy_status, move msg))
+    } else { .None }
+    if !p.hide_header {
+        let head: Vec<zrowui_ui.View<Msg>> = [
+            zrowui_ui.text<Msg>(heading, text_style(k, .Caption, code_muted(k)).no_wrap().ellipsis().min_width(0.0f32).flex_shrink(1.0f32))
+                .tooltip_when_cut(zrowui_ui.AnchoredPlacement.above()),
+            zrowui_ui.spacer<Msg>(1.0f32),
+        ]
+        if move button is .Some(b) { head.push(move b) }
+        let compact = k.size.variant == .Compact
+        kids.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(half((if compact { 32.0f32 } else { 36.0f32 }) * k.scale)).align_items(.Center)
+            .gap(k.size.gap).padding_tblr(0.0f32, half(6.0f32 * k.scale), 0.0f32, em).flex_shrink(0.0f32), move head))
+    } else if move button is .Some(b) {
+        kids.push(b.merge_style(zrowui_ui.Style.new().position(.Absolute).top(half(6.0f32 * k.scale)).right(half(6.0f32 * k.scale)).z_index(1i32)))
+    }
+    let body = if p.wrap { code_wrapped_body<Msg>(k, p, lines) } else { code_plain_body<Msg>(k, p, lines) }
+    let top = if p.hide_header { half(em * 0.75f32) } else { 0.0f32 }
+    let pad = zrowui_ui.Style.new().padding_tblr(top, if p.hide_header && copy.is_some() { half(36.0f32 * k.scale) } else { 0.0f32 }, half(em * 0.75f32), 0.0f32)
+        .min_width(0.0f32).flex_shrink(0.0f32)
+    let inner = zrowui_ui.col<Msg>(pad, [move body])
+    if cut {
+        let shown = zrowui_ui.Style.new().clip(true).min_width(0.0f32).flex_shrink(0.0f32)
+        // The height is known without a measure while no line wraps; a wrapped block opens at once.
+        if !p.expanded {
+            shown = shown.height(p.collapse_after.to_f32() * line_h + top)
+                .edge_fade(zrowui_core_tree.EdgeFade { start: 0.0f32, end: 0.0f32, top: 0.0f32, bottom: line_h * 2.0f32 })
+        }
+        else if !p.wrap { shown = shown.height(total.to_f32() * line_h + top + half(em * 0.75f32)) }
+        kids.push(zrowui_ui.col<Msg>(shown, [move inner]).with_test_id("${p.id}-body").with_transition(spring(.Moderate).only(zrowui_engine.MOTION_LAYOUT)))
+        if toggle.clone() is .Some(msg) {
+            let label = if p.expanded { "Show less" } else { "Show all $total lines" }
+            let style = zrowui_ui.Style.new().height(half(32.0f32 * k.scale)).align_items(.Center).justify_content(.Center).gap(half(6.0f32 * k.scale))
+                .flex_shrink(0.0f32).cursor(.Pointer).border_top(1.0f32, k.theme.border).hover_bg(k.theme.hover).press_bg(k.theme.active)
+            kids.push(zrowui_ui.row<Msg>(style, [
+                text<Msg>(k, label, .Caption, code_muted(k)),
+                icon<Msg>(.ChevronDown, half(14.0f32 * k.scale), code_muted(k)).merge_style(zrowui_ui.Style.new().rotate(if p.expanded { 180.0f32 } else { 0.0f32 }))
+                    .with_transition(spring(.Fast)),
+            ]).with_role("button").with_ax_label(label).with_state(.Expanded, p.expanded).with_test_id("${p.id}-toggle").on_click(move msg)
+                .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, -2.0f32, k.theme.focus)).with_transition(tween(.Fast)))
+        }
+    } else if p.max_height > 0.0f32 {
+        kids.push(scroll_area<Msg>(k, ScrollAreaProps { fades: true, fade_reach: 16.0f32 * k.scale }, zrowui_ui.Style.new().max_height(p.max_height * k.scale), [move inner])
+            .with_test_id("${p.id}-body"))
+    } else {
+        kids.push(inner.with_test_id("${p.id}-body"))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().width_pct(100.0f32).min_width(0.0f32).flex_shrink(0.0f32).clip(true)
+        .border_radius(k.shape.bg).background_color(code_surface(k)), move kids).with_test_id(p.id).with_role("group").with_ax_label(heading)
+}
+
+/// The short form: a language label, the code and a copy button.
+pub fn code_block<Msg: std.Clone>(k: Kit, language: str, source: str, move copy: Msg) -> zrowui_ui.View<Msg> {
+    code_panel<Msg>(k, CodeBlockProps.new("code-block", CodeLanguage.from_name(language), source).with_title(language), .Some(move copy), .None)
+}

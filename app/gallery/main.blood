@@ -1,0 +1,98 @@
+namespace fluid_app
+
+fn mount_gallery(mut session: zrowui_ui.AppSession<fluid_gallery.Msg>, mut state: fluid_gallery.State) needs { zrowui_ui.Headless, std.sys.Host } {
+    session.mount(fluid_gallery.gallery(mut state, false))
+    if session.reconciler.stats.kept_missing > 0u64 {
+        state.reset_kept()
+        session.mount(fluid_gallery.gallery(mut state, true))
+    }
+}
+
+fn hear(mut session: zrowui_ui.AppSession<fluid_gallery.Msg>, mut state: fluid_gallery.State) -> bool needs { zrowui_ui.Headless, std.sys.Host } {
+    let heard = false
+    while session.next_delivery() is .Some(d) {
+        if fluid_gallery.update(mut state, move d.msg, move d.event) { session.mark_handled() }
+        heard = true
+    }
+    // Nobody pastes in a headless run, so a copy always succeeds.
+    if fluid_gallery.take_copy(mut state).is_some() { fluid_gallery.copy_done(mut state, true) }
+    heard
+}
+
+/// Runs frames until what moves has come to rest. Loops, such as a loading pulse, are cut off.
+fn render(mut session: zrowui_ui.AppSession<fluid_gallery.Msg>, mut state: fluid_gallery.State) -> bool needs { zrowui_ui.Headless, std.sys.Host } {
+    fluid_gallery.gallery_dress(state, mut session)
+    mount_gallery(mut session, mut state)
+    for frame in 0u32..24u32 {
+        session.advance_time_ms(if frame < 8u32 { 17u64 } else { 50u64 })
+        let _ = session.step_frame() catch { err => { std.sys.Stdio.eprintln("Frame failed: $err"); return false } }
+        if hear(mut session, mut state) { mount_gallery(mut session, mut state) }
+    }
+    session.box_of_test_id("title").is_some() && !session.last_rgba.is_empty() && session.shader_error().is_empty()
+}
+
+fn press(mut session: zrowui_ui.AppSession<fluid_gallery.Msg>, mut state: fluid_gallery.State, id: str) -> bool needs { zrowui_ui.Headless, std.sys.Host } {
+    let .Some(b) = session.box_of_test_id(id) else { std.sys.Stdio.eprintln("Target missing: $id"); return false }
+    let kinds: Vec<zrowui_engine.HostInputKind> = [.PointerMove, .PointerDown, .PointerUp]
+    for kind in kinds { point(mut session, mut state, kind, b[0] + b[2] / 2.0f32, b[1] + b[3] / 2.0f32) }
+    render(mut session, mut state)
+}
+
+fn point(mut session: zrowui_ui.AppSession<fluid_gallery.Msg>, mut state: fluid_gallery.State, kind: zrowui_engine.HostInputKind, x: f32, y: f32) needs { zrowui_ui.Headless, std.sys.Host } {
+    session.next_ts_ns += 20_000_000u64
+    session.feed(zrowui_engine.HostInput.pointer(kind, x, y, 0u32, 0u32, session.next_ts_ns))
+    let _ = hear(mut session, mut state)
+    mount_gallery(mut session, mut state)
+}
+
+pub fn main() -> u8 {
+    provide { zrowui_ui.Native, std.sys.Host } {
+        let args = std.os.args()
+        let .Some(look) = LookArgs.read(args) else { return 1u8 }
+        let cfg = zrowui_ui.AppConfig.default_with("Fluid Functionalism", look.w, look.h).with_ui_font_in("Inter", ["fonts/inter"])
+        if look.film { return capture_motion(look.dir, look.dark) }
+        if look.audit { return run_look(move cfg, look) }
+        if !look.dir.is_empty() || args.contains("--headless") { return capture(move cfg, look) }
+        let state = look.state()
+        let rc = zrowui_ui.run_of<Gallery, fluid_gallery.Msg>(cfg, Gallery { state: move state })
+        if rc == 0i32 { 0u8 } else { 1u8 }
+    }
+}
+
+struct Gallery {
+    state: fluid_gallery.State
+    copy_id: u64 = 0u64
+    /// The alarm of the next tick, 0 while nothing waits for one.
+    tick_id: u64 = 0u64
+}
+
+/// Hands on what the views asked for: text for the clipboard, and the next tick.
+fn Gallery.pump(mut app: Gallery, mut desk: zrowui_host.Desk) {
+    if fluid_gallery.take_copy(mut app.state) is .Some(text) { app.copy_id = desk.ask(.Copy { text: text.clone() }) }
+    if app.tick_id == 0u64 && fluid_gallery.gallery_wants_tick(app.state) { app.tick_id = desk.after(fluid_gallery.TICK_MS) }
+}
+
+impl zrowui_ui.App<fluid_gallery.Msg> for Gallery {
+    fn view(mut app: Gallery, screen: zrowui_host.Screen) -> zrowui_ui.View<fluid_gallery.Msg> {
+        app.state.system_reduced = screen.reduced_motion
+        fluid_gallery.gallery(mut app.state, false)
+    }
+    fn reset_kept(mut app: Gallery) { app.state.reset_kept() }
+    fn settle(mut app: Gallery, mut sess: zrowui_ui.AppSession<fluid_gallery.Msg>) -> bool {
+        fluid_gallery.gallery_dress(app.state, mut sess)
+        false
+    }
+    fn update(mut app: Gallery, move msg: fluid_gallery.Msg, move ev: zrowui_ui.UiEvent, mut desk: zrowui_host.Desk) {
+        let _ = fluid_gallery.update(mut app.state, move msg, move ev)
+        app.pump(mut desk)
+    }
+    fn system(mut app: Gallery, move e: zrowui_host.SystemEvent, mut desk: zrowui_host.Desk) {
+        let .Answer { id, reply } = move e else { return }
+        if id == app.copy_id { fluid_gallery.copy_done(mut app.state, reply is .Done) }
+        if id == app.tick_id {
+            app.tick_id = 0u64
+            let _ = fluid_gallery.gallery_tick(mut app.state, desk.now_ms)
+        }
+        app.pump(mut desk)
+    }
+}

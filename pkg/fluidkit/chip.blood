@@ -1,0 +1,62 @@
+namespace zrowui_fluidkit
+
+pub fn chip_tone_ink(k: Kit, tone: BadgeTone) -> zrowui_core_tree.Color {
+    if tone == .Neutral { return k.theme.foreground }
+    if k.theme.dark { return badge_tone_color(k, tone) }
+    match tone {
+        .Blue => zrowui_ui.hex(0x1e40afu32),
+        .Green => zrowui_ui.hex(0x166534u32),
+        .Yellow => zrowui_ui.hex(0x854d0eu32),
+        .Orange => zrowui_ui.hex(0x9a3412u32),
+        .Red => zrowui_ui.hex(0x991b1bu32),
+        .Pink => zrowui_ui.hex(0x9d174du32),
+        .Purple => zrowui_ui.hex(0x6b21a8u32),
+        .Cyan => zrowui_ui.hex(0x155e75u32),
+        .Sky => zrowui_ui.hex(0x075985u32),
+        _ => k.theme.foreground,
+    }
+}
+
+pub fn chip_fill(k: Kit, tone: BadgeTone, share: f32) -> zrowui_core_tree.Color {
+    if tone == .Neutral { return k.theme.active }
+    composite(k.surface(), badge_tone_color(k, tone), share)
+}
+
+pub struct ChipProps {
+    pub label: str
+    pub tone: BadgeTone
+    pub icon: Option<IconName>
+    pub selected: bool
+    pub disabled: bool
+}
+
+pub fn ChipProps.new(label: str) -> ChipProps {
+    ChipProps { label: label.clone(), tone: .Neutral, icon: .None, selected: false, disabled: false }
+}
+
+pub fn ChipProps.with_tone(move p: ChipProps, tone: BadgeTone) -> ChipProps { p.tone = tone; p }
+pub fn ChipProps.with_icon(move p: ChipProps, name: IconName) -> ChipProps { p.icon = .Some(name); p }
+pub fn ChipProps.with_selected(move p: ChipProps, on: bool) -> ChipProps { p.selected = on; p }
+pub fn ChipProps.with_disabled(move p: ChipProps, on: bool) -> ChipProps { p.disabled = on; p }
+
+pub fn chip<Msg: std.Clone>(k: Kit, p: ChipProps, press: Option<Msg>, remove: Option<Msg>) -> zrowui_ui.View<Msg> {
+    let ink = if p.selected { k.theme.accent_text } else { chip_tone_ink(k, p.tone) }
+    let bg = if p.selected { k.theme.accent } else { chip_fill(k, p.tone, 0.15f32) }
+    let style = badge_style(k, if k.size.variant == .Compact { 6.0f32 } else { 8.0f32 }).background_color(bg)
+    if p.disabled { style = style.opacity(0.5f32) }
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    if p.icon is .Some(name) { kids.push(icon<Msg>(name, k.size.icon - 2.0f32 * k.scale, ink)) }
+    kids.push(zrowui_ui.text<Msg>(p.label, text_style(k, .Caption, ink).no_wrap().ellipsis().min_width(0.0f32).flex_shrink(1.0f32)))
+    if remove.clone() is .Some(msg) { kids.push(badge_remove<Msg>(k, p.label, ink, p.disabled, msg)) }
+    let v = zrowui_ui.row<Msg>(style, move kids).with_transition(tween(.Fast)).with_disabled(p.disabled)
+    if press.clone() is .Some(msg) {
+        v = v.with_role("button").with_ax_label(p.label).with_state(.Selected, p.selected)
+        if !p.disabled {
+            let hover = if p.selected { k.theme.accent_hover } else { chip_fill(k, p.tone, 0.25f32) }
+            let active = if p.selected { bg } else { chip_fill(k, p.tone, 0.35f32) }
+            v = v.on_click(msg.clone()).merge_style(zrowui_ui.Style.new().cursor(.Pointer).hover_bg(hover).press_bg(active))
+                .when(.FocusVisible, zrowui_ui.Style.new().outline(2.0f32, 2.0f32, k.theme.focus))
+        }
+    }
+    v
+}

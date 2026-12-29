@@ -1,0 +1,31 @@
+namespace fluid_gallery
+
+test "a drawer in a scrolled page takes the height of the window and keeps a footer at the bottom" {
+    provide { zrowui_ui.Headless, std.sys.Host } {
+        let t = zrowui_ui.UiDriver.new<Msg>(zrowui_ui.AppSession.new<Msg>(zrowui_ui.AppConfig.default_with("Drawer", 390u32, 844u32))?)
+        defer t.close()
+        let k = zrowui_fluidkit.Kit.light()
+        let tall = zrowui_ui.Style.new().height(1500.0f32).flex_shrink(0.0f32)
+        for footer in [false, true] {
+            let inside: Vec<zrowui_ui.View<Msg>> = if footer {
+                [zrowui_ui.col<Msg>(zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(0.0f32).min_height(0.0f32), [
+                    zrowui_fluidkit.scroll_area<Msg>(k, zrowui_fluidkit.ScrollAreaProps {}, zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(0.0f32), [zrowui_ui.box_view<Msg>(tall, [])]),
+                    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().height(40.0f32).flex_shrink(0.0f32), []).with_test_id("footer"),
+                ])]
+            } else { [zrowui_ui.box_view<Msg>(tall, [])] }
+            let props = zrowui_fluidkit.DrawerProps.new("drawer").with_padding(if footer { 0.0f32 } else { 16.0f32 })
+            let drawer = zrowui_fluidkit.mobile_drawer<Msg>(k, props, zrowui_ui.col<Msg>(zrowui_ui.Style.new().flex_grow(1.0f32), move inside), .Layers(.Show(.Closed)))
+            let page = zrowui_fluidkit.scroll_area<Msg>(k, zrowui_fluidkit.ScrollAreaProps {}, zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(0.0f32).min_height(0.0f32), [
+                zrowui_ui.box_view<Msg>(tall, []), zrowui_ui.box_view<Msg>(tall, [move drawer]),
+            ])
+            t.sess.mount(page)
+            t.frame()?
+            let .Some(b) = t.box_of("drawer") else { assert false; return }
+            assert b[1] == 0.0f32 && b[3] == 844.0f32
+            if footer {
+                let .Some(f) = t.box_of("footer") else { assert false; return }
+                assert f[1] + f[3] == 844.0f32
+            }
+        }
+    }
+}

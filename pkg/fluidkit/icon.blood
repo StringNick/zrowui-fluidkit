@@ -1,0 +1,61 @@
+namespace zrowui_fluidkit
+
+pub const ICON_STROKE: f32 = 1.5f32
+pub const ICON_STROKE_ACTIVE: f32 = 2.0f32
+
+fn icon_cell(px: f32) -> zrowui_ui.Style {
+    zrowui_ui.Style.new().size(px, px).flex_shrink(0.0f32).pointer_events(.None)
+}
+
+fn icon_key(name: str, bold: bool) -> str {
+    if bold { "fk-icon:2:$name" } else { "fk-icon:1:$name" }
+}
+
+fn icon_draw<Msg>(key: str, move bytes: Vec<u8>, px: f32, ink: zrowui_core_tree.Color) -> zrowui_ui.View<Msg> {
+    // Keep tint in Style so an ancestor's state rule can recolor the glyph.
+    zrowui_ui.box_view<Msg>(icon_cell(px).tint_color(ink), [])
+        .with_vector(key, move bytes, .None)
+        .with_transition(tween(.Fast).only(zrowui_engine.MOTION_TEXT))
+}
+
+/// Decorative. Name the enclosing control, not its glyph.
+pub fn icon<Msg>(name: IconName, px: f32, ink: zrowui_core_tree.Color) -> zrowui_ui.View<Msg> {
+    icon_draw<Msg>(icon_key(name.key_name(), false), icon_vector(name, ICON_STROKE), px, ink)
+}
+
+/// Crossfade the two weights on selection and on hover or keyboard focus of `.group(group)`.
+/// Pass an empty group for just the controlled `active` state.
+pub fn thickening_icon<Msg>(
+    name: IconName, px: f32, ink: zrowui_core_tree.Color, active: bool, group: str,
+) -> zrowui_ui.View<Msg> {
+    let layers: Vec<zrowui_ui.View<Msg>> = []
+    for bold in [false, true] {
+        let width = if bold { ICON_STROKE_ACTIVE } else { ICON_STROKE }
+        let opacity = if active == bold { 1.0f32 } else { 0.0f32 }
+        let layer = icon_draw<Msg>(icon_key(name.key_name(), bold), icon_vector(name, width), px, ink)
+            .merge_style(zrowui_ui.Style.new().position(.Absolute).inset(0.0f32).opacity(opacity))
+            .with_transition(tween(.Fast).only(zrowui_engine.MOTION_TEXT | zrowui_engine.MOTION_OPACITY))
+        if !group.is_empty() {
+            let lit = zrowui_ui.Style.new().opacity(if bold { 1.0f32 } else { 0.0f32 })
+            layer = layer.when_group(group, .Hovered, lit).when_group(group, .FocusVisible, lit)
+        }
+        layers.push(move layer)
+    }
+    zrowui_ui.box_view<Msg>(icon_cell(px), move layers)
+}
+
+/// Both glyphs stay mounted, so a second press can reverse the swap in place.
+pub fn swapping_icon<Msg>(
+    first: IconName, second: IconName, show_second: bool, px: f32, ink: zrowui_core_tree.Color,
+) -> zrowui_ui.View<Msg> {
+    let layers: Vec<zrowui_ui.View<Msg>> = []
+    for alternate in [false, true] {
+        let shown = alternate == show_second
+        let timing = if shown { tween(.Fast) } else { exit_tween(.Fast) }
+        let pose = zrowui_ui.Style.new().position(.Absolute).inset(0.0f32)
+            .opacity(if shown { 1.0f32 } else { 0.0f32 }).scale(if shown { 1.0f32 } else { 0.6f32 })
+        layers.push(icon<Msg>(if alternate { second } else { first }, px, ink)
+            .merge_style(pose).with_transition(timing.only(zrowui_engine.MOTION_LOOK)))
+    }
+    zrowui_ui.box_view<Msg>(icon_cell(px), move layers)
+}

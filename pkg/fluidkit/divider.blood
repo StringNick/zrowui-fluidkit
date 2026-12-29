@@ -1,0 +1,15 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum Divider { Horizontal(f32), Vertical(f32) }
+
+/// Horizontal takes a side inset, vertical takes a length. The line stays one point at any zoom.
+pub fn divider<Msg>(k: Kit, direction: Divider) -> zrowui_ui.View<Msg> {
+    let border = k.theme.border
+    let rule = zrowui_ui.Style.new().flex_shrink(0.0f32).background_color(alpha_f(border, border.a.to_f32() * 0.6f32 / 255.0f32))
+    let style = match direction {
+        .Horizontal(inset) => rule.height(1.0f32).align_self(.Stretch).margin_xy(half(inset * k.scale), 0.0f32),
+        .Vertical(length) => rule.size(1.0f32, half(length * k.scale)).align_self(.Center),
+    }
+    zrowui_ui.box_view<Msg>(style, []).with_role("separator")
+}

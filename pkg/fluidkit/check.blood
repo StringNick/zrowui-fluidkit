@@ -1,0 +1,108 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum CheckState { Empty, Checked, Mixed }
+
+pub fn CheckState.next(state: CheckState) -> CheckState {
+    if state is .Checked { .Empty } else { .Checked }
+}
+
+pub struct CheckboxProps {
+    pub label: str
+    pub state: CheckState
+    pub disabled: bool
+    pub invalid: bool
+    pub hide_label: bool
+}
+
+pub fn CheckboxProps.new(label: str, state: CheckState) -> CheckboxProps {
+    CheckboxProps { label: label.clone(), state: state, disabled: false, invalid: false, hide_label: false }
+}
+
+pub fn CheckboxProps.with_invalid(move p: CheckboxProps, on: bool) -> CheckboxProps { p.invalid = on; p }
+/// The label stays as the accessible name.
+pub fn CheckboxProps.with_hide_label(move p: CheckboxProps, on: bool) -> CheckboxProps { p.hide_label = on; p }
+pub fn CheckboxProps.with_disabled(move p: CheckboxProps, disabled: bool) -> CheckboxProps {
+    p.disabled = disabled
+    p
+}
+
+fn choice_mark_style(k: Kit, radius: f32, selected: bool, invalid: bool) -> zrowui_ui.Style {
+    let border = if selected { zrowui_ui.transparent() } else if invalid { alpha_f(k.theme.destructive, 0.5f32) } else { k.theme.border }
+    zrowui_ui.Style.new().size(k.size.icon, k.size.icon).flex_shrink(0.0f32).border_radius(radius)
+        .align_items(.Center).justify_content(.Center).border(1.5f32, border)
+}
+
+fn choice_mark<Msg: std.Clone>(k: Kit, style: zrowui_ui.Style, marked: bool, invalid: bool, move child: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    let border = if marked { zrowui_ui.transparent() } else if invalid { k.theme.destructive } else { alpha_f(k.theme.foreground, 0.4f32) }
+    zrowui_ui.box_view<Msg>(style, [move child]).with_key("mark")
+        .when_group("choice-mark", .Hovered, zrowui_ui.Style.new().border_color(border))
+        .when_group("choice-mark", .FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 1.0f32, k.theme.focus))
+        .with_transition(spring(.Fast))
+}
+
+fn check_stroke(dash: bool) -> Vec<u8> {
+    let vb = zrowui_core_anim.vector_builder_new([0.0f32, 0.0f32, 24.0f32, 24.0f32])
+    vb.icon = true
+    zrowui_core_anim.vector_builder_stroke(mut vb, 0xffffffffu32, 2.0f32)
+    if dash {
+        zrowui_core_anim.vector_builder_move_to(mut vb, 7.0f32, 12.0f32)
+        zrowui_core_anim.vector_builder_line_to(mut vb, 17.0f32, 12.0f32)
+    } else {
+        zrowui_core_anim.vector_builder_move_to(mut vb, 6.0f32, 12.0f32)
+        zrowui_core_anim.vector_builder_line_to(mut vb, 10.0f32, 16.0f32)
+        zrowui_core_anim.vector_builder_line_to(mut vb, 18.0f32, 8.0f32)
+    }
+    zrowui_core_anim.vector_builder_finish(move vb)
+}
+
+pub fn check_square<Msg: std.Clone>(k: Kit, state: CheckState, invalid: bool) -> zrowui_ui.View<Msg> {
+    let radius = if k.shape.variant is .Sharp { 0.0f32 } else if k.size.variant is .Compact { 4.0f32 } else { 5.0f32 }
+    let marked = !(state is .Empty)
+    let style = choice_mark_style(k, radius * k.scale, marked, invalid)
+    let glyph: IconName = if state is .Mixed { .Minus } else { .Check }
+    let px = half(k.scale * (if k.size.variant is .Compact { 16.0f32 } else { 18.0f32 }))
+    // The stroke is uncovered from its start to its end, the way a pen would draw it.
+    let pen = icon_draw<Msg>("fk-check:${glyph == .Minus}", check_stroke(glyph == .Minus), px, k.theme.foreground)
+        .merge_style(zrowui_ui.Style.new().position(.Absolute).left(0.0f32).top(0.0f32))
+    let timing = if marked { zrowui_engine.Transition.ease_out(80u16) } else { zrowui_engine.Transition.ease_in(40u16) }
+    let reveal = zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).left(0.0f32).top(0.0f32).height(px).clip(true).pointer_events(.None)
+        .width(if marked { px } else { px * 0.2f32 }).opacity(if marked { 1.0f32 } else { 0.0f32 }), [move pen]).with_transition(timing)
+    let shift = (k.size.icon - px) * 0.5f32 - 1.5f32
+    let mark = zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).left(shift).top(shift).size(px, px).pointer_events(.None), [move reveal])
+    choice_mark<Msg>(k, style, marked, invalid, move mark)
+}
+
+pub fn checkbox<Msg: std.Clone>(k: Kit, p: CheckboxProps, move msg: Msg) -> zrowui_ui.View<Msg> {
+    let kids: Vec<zrowui_ui.View<Msg>> = [check_square<Msg>(k, p.state, p.invalid)]
+    if !p.hide_label {
+        kids.push(text<Msg>(k, p.label, .Body, k.theme.foreground))
+    }
+    let style = zrowui_ui.Style.new().gap(k.size.gap).align_items(.Center).align_self(.Start)
+        .min_height(k.size.control).opacity(if p.disabled { 0.5f32 } else { 1.0f32 })
+    let v = zrowui_ui.row<Msg>(style, move kids).group("choice-mark").with_ax_label(p.label)
+        .with_ax_role(zrowui_core_ax.role_id_from_name("checkBox").to_u16())
+        .with_state(.Checked, p.state is .Checked).with_state(.Mixed, p.state is .Mixed)
+        .with_state(.Invalid, p.invalid).with_disabled(p.disabled)
+    if p.disabled { return v }
+    v.on_click(move msg).merge_style(zrowui_ui.Style.new().cursor(.Pointer))
+}
+
+pub fn checkbox_group<Msg: std.Clone>(k: Kit, p: ChoiceGroupProps<Msg>, items: Vec<ChoiceItem<Msg>>) -> zrowui_ui.View<Msg> {
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..items.len() {
+        let before = i > 0u64 && items[i - 1u64].selected
+        let after = i + 1u64 < items.len() && items[i + 1u64].selected
+        let top = if before { 0.0f32 } else { k.shape.merged_bg }
+        let bottom = if after { 0.0f32 } else { k.shape.merged_bg }
+        let on = items[i].selected
+        let fill = zrowui_ui.Style.new().position(.Absolute).top(if before && on { -1.0f32 } else { 0.0f32 })
+            .bottom(if after && on { -1.0f32 } else { 0.0f32 }).left(0.0f32).right(0.0f32)
+            .border_radius_each(top, top, bottom, bottom).pointer_events(.None).background_color(k.theme.active)
+            .opacity(if on { 1.0f32 } else { 0.0f32 }).scale_xy(1.0f32, if on { 1.0f32 } else { 0.4f32 })
+        let band = zrowui_ui.box_view<Msg>(fill, []).with_key("band").with_transition(spring(.Moderate))
+        rows.push(choice_row<Msg>(k, p, items[i], false, [move band]))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(2.0f32), move rows).with_test_id(p.id)
+        .with_ax_role(zrowui_core_ax.ROLE_GROUP.to_u16()).with_ax_label(p.label).roving(.Both)
+}

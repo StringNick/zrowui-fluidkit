@@ -1,0 +1,71 @@
+namespace fluid_quickstart
+
+struct State {
+    name: str = ""
+    shared: bool = false
+    created: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+enum Msg { Name, Share, Create, Reset }
+
+fn update(mut s: State, move msg: Msg, move ev: zrowui_ui.UiEvent) -> bool {
+    match msg {
+        .Name => s.name = ev.value.clone()
+        .Share => s.shared = !s.shared
+        .Create => if !s.name.trim().is_empty() { s.created = .Some(s.name.trim()) }
+        .Reset => s = State {}
+    }
+    true
+}
+
+fn view(s: State) -> zrowui_ui.View<Msg> {
+    let k = zrowui_fluidkit.Kit.light()
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    if s.created is .Some(name) {
+        let status = if s.shared { "Shared with the team" } else { "Private" }
+        rows.push(zrowui_fluidkit.text<Msg>(k, name, .Title, k.theme.foreground))
+        rows.push(zrowui_fluidkit.text<Msg>(k, status, .Body, k.theme.muted_foreground))
+        rows.push(zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new("New project"), .Reset).with_test_id("reset"))
+    } else {
+        let name = zrowui_fluidkit.InputProps.new("name", s.name, "Project name").with_placeholder("Field recordings")
+        let submit = zrowui_fluidkit.ButtonProps.new("Create project").with_disabled(s.name.trim().is_empty())
+        rows.push(zrowui_fluidkit.text<Msg>(k, "New project", .Title, k.theme.foreground))
+        rows.push(zrowui_fluidkit.field<Msg>(k, zrowui_fluidkit.FieldProps.new("Project name"), zrowui_fluidkit.input<Msg>(k, name, .Name)))
+        rows.push(zrowui_fluidkit.switch<Msg>(k, zrowui_fluidkit.SwitchProps.new("Share with the team", s.shared), .Share).with_test_id("share"))
+        rows.push(zrowui_fluidkit.button<Msg>(k, submit, .Create).with_test_id("create"))
+    }
+    zrowui_fluidkit.kit_root<Msg>(k, move rows).merge_style(zrowui_ui.Style.new().padding(24.0f32).gap(16.0f32))
+}
+
+fn window() -> zrowui_ui.AppConfig {
+    zrowui_ui.AppConfig.default_with("Projects", 420u32, 280u32).with_ui_font_in("Inter", ["fonts/inter"])
+}
+
+pub fn main() -> u8 {
+    provide { zrowui_ui.Native, std.sys.Host } {
+        let result = zrowui_ui.run_events<State, Msg>(window(), State {}, view, update)
+        if result == 0i32 { 0u8 } else { 1u8 }
+    }
+}
+
+test "create a shared project with a native editor and reset the form" {
+    provide { zrowui_ui.Headless, std.sys.Host } {
+        let t = zrowui_ui.UiDriver.new<Msg>(zrowui_ui.AppSession.new<Msg>(window())?)
+        defer t.close()
+        let s = State {}
+        t.settle(mut s, view, update)?
+        t.click("name")?
+        t.insert_text("  Река  ")
+        t.settle(mut s, view, update)?
+        assert s.name == "  Река  "
+        t.click("share")?
+        t.settle(mut s, view, update)?
+        t.click("create")?
+        t.settle(mut s, view, update)?
+        assert s.created == .Some("Река") && t.visible_text().contains("Shared with the team")
+        t.click("reset")?
+        t.settle(mut s, view, update)?
+        assert s.name.is_empty() && !s.shared && t.visible_text().contains("Project name")
+    }
+}

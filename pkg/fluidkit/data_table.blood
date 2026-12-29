@@ -1,0 +1,323 @@
+// The data table: what stands around the grid. Views, search, filters, columns, pages.
+namespace zrowui_fluidkit
+
+fn data_tool(k: Kit, label: str, name: IconName, on: bool, msg: TableMsg) -> zrowui_ui.View<TableMsg> {
+    button_view<TableMsg>(k, ButtonProps.new(label).with_icon(name).with_variant(.Ghost).with_active(on).with_tooltip(label), msg, true, k.size.control, k.size.icon)
+}
+
+fn data_views(k: Kit, t: DataTable, id: str) -> Vec<zrowui_ui.View<TableMsg>> {
+    let out: Vec<zrowui_ui.View<TableMsg>> = []
+    for i in 0u64..t.views.len() {
+        let on = t.is_view_active(i)
+        let style = zrowui_ui.Style.new().height(k.size.control).padding_xy(k.size.px, 0.0f32).align_items(.Center).border_radius(k.shape.button).flex_shrink(0.0f32)
+            .cursor(.Pointer).background_color(if on { k.theme.active } else { zrowui_ui.transparent() })
+        if !on { style = style.hover_bg(k.theme.hover) }
+        out.push(zrowui_ui.row<TableMsg>(style, [weight_label<TableMsg>(k, t.views[i].name, .Body, if on { k.theme.foreground } else { k.theme.muted_foreground }, on)])
+            .with_test_id("$id-view-$i").with_role("button").with_ax_label("View ${t.views[i].name}").with_state(.Selected, on).on_click(.Restore(i))
+            .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus)).with_transition(tween(.Fast)))
+    }
+    out
+}
+
+fn data_menu_view(k: Kit, t: DataTable, id: str) -> Option<zrowui_ui.View<TableMsg>> {
+    match t.menu {
+        .Column(c) => {
+            if c >= t.columns.len() { return .None }
+            let col = t.columns[c]
+            let cols = t.visible_columns()
+            let at = 0u64
+            for i in 0u64..cols.len() { if cols[i] == c { at = i } }
+            let up = false
+            let down = false
+            if t.view.sort is .Some(s) { up = s.column == c && s.direction == .Asc; down = s.column == c && s.direction == .Desc }
+            let items: Vec<MenuItem> = []
+            if col.sortable {
+                items.push(MenuItem.new("asc", "Sort ascending").with_icon(.ArrowUp).with_checked(up))
+                items.push(MenuItem.new("desc", "Sort descending").with_icon(.ArrowDown).with_checked(down))
+                if up || down { items.push(MenuItem.new("clear", "Clear sort").with_icon(.X)) }
+            }
+            items.push(MenuItem.new("filter", "Filter").with_icon(.Filter))
+            items.push(if at + 1u64 == t.view.pinned { MenuItem.new("unpin", "Unpin columns").with_icon(.Pin) } else { MenuItem.new("pin", if at == 0u64 { "Pin column" } else { "Pin up to here" }).with_icon(.Pin) })
+            if t.reorder {
+                items.push(MenuItem.new("left", "Move left").with_icon(.ArrowLeft).with_disabled(at == 0u64))
+                items.push(MenuItem.new("right", "Move right").with_icon(.ArrowRight).with_disabled(at + 1u64 == cols.len()))
+            }
+            items.push(MenuItem.new("hide", "Hide column").with_icon(.EyeOff).with_disabled(!col.hideable || cols.len() < 2u64))
+            .Some(table_menu(k, t, "$id-sort-${col.key}", "$id-column", col.label, move items, 208.0f32, false))
+        }
+        .Columns => {
+            let shown = t.visible_columns().len()
+            let items: Vec<MenuItem> = []
+            for c in t.view.order {
+                if c >= t.columns.len() { continue }
+                let on = !t.view.hidden.contains(c)
+                items.push(MenuItem.new("$c", t.columns[c].label).with_checked(on).with_disabled(!t.columns[c].hideable || (on && shown < 2u64)))
+            }
+            .Some(table_menu(k, t, "$id-columns", "$id-col", "Columns", move items, 208.0f32, true))
+        }
+        .AddFilter => {
+            let items: Vec<MenuItem> = []
+            for c in t.view.order {
+                if c >= t.columns.len() || t.view.filters[c].is_active() { continue }
+                let glyph: IconName = match t.columns[c].editor { .Number => .Hash, .Date => .Calendar, .Select(_) => .List, .Tags => .Tag, .Checkbox => .CircleCheck, _ => .FileText }
+                items.push(MenuItem.new("$c", t.columns[c].label).with_icon(t.columns[c].icon ?? glyph))
+            }
+            let anchor = if t.active_filter_count() > 0u64 && t.has_column_filter() { "$id-add-filter" } else { "$id-filters" }
+            .Some(table_menu(k, t, anchor, "$id-filter-by", "Filter by", move items, 208.0f32, false))
+        }
+        _ => .None
+    }
+}
+
+fn DataTable.has_column_filter(t: DataTable) -> bool {
+    for f in t.view.filters { if f.is_active() { return true } }
+    t.filtering.is_some()
+}
+
+fn data_filter_rule(f: DataFilter) -> str {
+    match f {
+        .Text(op, _) => op.label()
+        .Date(op, _, _) => match op { .Before => "before", .After => "after", .Between => "between" }
+        .Options(_, exclude) => if exclude { "is not" } else { "is" }
+        .Number(lo, hi) => if lo.is_some() && hi.is_some() { "between" } else if hi.is_some() { "at most" } else { "at least" }
+        .Any => ""
+    }
+}
+
+fn data_filter_value(f: DataFilter) -> str {
+    match f {
+        .Text(op, q) => if op == .Empty || op == .NotEmpty { "" } else { q.clone() }
+        .Date(op, a, b) => match op {
+            .Before => day_shown(b), .After => day_shown(a),
+            .Between => if a.is_empty() || b.is_empty() { "${day_shown(a)}${day_shown(b)}" } else { "${day_shown(a)} and ${day_shown(b)}" }
+        }
+        .Options(values, _) => if values.len() > 2u64 { "${values[0]} and ${values.len() - 1u64} more" } else { std.text.join(values, " or ") }
+        .Number(lo, hi) => {
+            let a = if lo is .Some(n) { plain_number(n) } else { "" }
+            let b = if hi is .Some(n) { plain_number(n) } else { "" }
+            if a.is_empty() { b } else if b.is_empty() { a } else { "$a and $b" }
+        }
+        .Any => ""
+    }
+}
+
+fn data_chip_rule(f: DataFilter) -> str {
+    if f is .Date(op, a, b) { if op == .Between && a.is_empty() != b.is_empty() { return if b.is_empty() { "from" } else { "until" } } }
+    data_filter_rule(f)
+}
+
+fn data_filter_chip(k: Kit, t: DataTable, id: str, c: u64) -> zrowui_ui.View<TableMsg> {
+    let f = t.view.filters[c]
+    let open = t.filtering == .Some(c)
+    let h = half((if k.size.variant == .Compact { 24.0f32 } else { 28.0f32 }) * k.scale)
+    let rule = data_chip_rule(f)
+    let value = data_filter_value(f)
+    let words: Vec<zrowui_ui.View<TableMsg>> = [
+        text<TableMsg>(k, t.columns[c].label, .Caption, k.theme.foreground),
+        text<TableMsg>(k, rule, .Caption, k.theme.muted_foreground),
+    ]
+    if !value.is_empty() { words.push(zrowui_ui.text<TableMsg>(value, text_style(k, .Caption, k.theme.foreground).font_weight(600u16).no_wrap().ellipsis().max_width(160.0f32))) }
+    let radius = std.f32.min(k.shape.button, h * 0.5f32)
+    let inner = nested_radius(radius, 0.0f32, 1.0f32)
+    let part = zrowui_ui.Style.new().align_self(.Stretch).align_items(.Center).border_radius(inner).cursor(.Pointer).hover_bg(k.theme.hover)
+    let ring = zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus)
+    let body = zrowui_ui.row<TableMsg>(part.clone().gap(half(4.0f32 * k.scale)).padding_tblr(0.0f32, half(6.0f32 * k.scale), 0.0f32, half(8.0f32 * k.scale))
+        .background_color(if open { k.theme.active } else { zrowui_ui.transparent() }), move words)
+        .with_role("button").with_test_id("$id-chip-${t.columns[c].key}").with_ax_label("Filter ${t.columns[c].label} $rule $value").with_state(.Expanded, open)
+        .on_click(.EditFilter(if open { .None } else { .Some(c) })).when(.FocusVisible, ring.clone()).with_transition(tween(.Fast))
+    let cross = zrowui_ui.box_view<TableMsg>(part.width(h - 4.0f32).justify_content(.Center), [icon<TableMsg>(.X, k.size.icon - 4.0f32 * k.scale, k.theme.muted_foreground)])
+        .with_role("button").with_test_id("$id-unfilter-${t.columns[c].key}").with_ax_label("Remove the ${t.columns[c].label} filter")
+        .on_click(.Filter(c, .Any)).when(.FocusVisible, ring).with_transition(tween(.Fast))
+    zrowui_ui.row<TableMsg>(zrowui_ui.Style.new().height(h).border(1.0f32, k.theme.border).border_radius(radius).align_items(.Center).flex_shrink(0.0f32),
+        [move body, move cross]).with_key("chip-$c").with_enter(zrowui_engine.EnterMotion.fade()).with_exit(exit_for(.Fast)).with_layout_transition(spring(.Fast))
+}
+
+fn data_filter_popover(k: Kit, t: DataTable, id: str, c: u64) -> zrowui_ui.View<TableMsg> {
+    let col = t.columns[c]
+    let raised = k.above(2u32)
+    let pad = half(8.0f32 * k.scale)
+    let width = half(248.0f32 * k.scale)
+    let rules: Vec<str> = match t.view.filters[c] {
+        .Text(_, _) => [op.label() for op in TEXT_OPS]
+        .Date(_, _, _) => ["between", "before", "after"]
+        .Options(_, _) => ["is", "is not"]
+        _ => []
+    }
+    let kids: Vec<zrowui_ui.View<TableMsg>> = []
+    if !rules.is_empty() {
+        let now = data_filter_rule(t.view.filters[c])
+        let items = [MenuItem.new("$i", rules[i]).with_checked(rules[i] == now) for i in 0u64..rules.len()]
+        let open = t.menu == .FilterRule(c)
+        let rule_id = "$id-rule-${col.key}"
+        let line: Vec<zrowui_ui.View<TableMsg>> = [
+            button<TableMsg>(raised, ButtonProps.new(now).with_variant(.Tertiary).with_icon_end(.ChevronsUpDown).with_active(open),
+                if open { .Menu(.Close) } else { .OpenRule(c) }).with_test_id(rule_id)
+                .merge_style(zrowui_ui.Style.new().align_self(.Stretch)),
+        ]
+        if open { line.push(table_menu(raised, t, rule_id, "$rule_id-list", "Rule", move items, 200.0f32, false)) }
+        kids.push(zrowui_ui.col<TableMsg>(zrowui_ui.Style.new(), move line))
+    }
+    let (low, high) = t.filter_drafts.clone()
+    match t.view.filters[c] {
+        .Text(op, q) => if op != .Empty && op != .NotEmpty {
+            kids.push(input<TableMsg>(raised, InputProps.new("$id-filter-${col.key}", q, "${col.label} filter").with_placeholder("Value").with_auto_focus(true), .FilterText(c)))
+        }
+        .Number(_, _) => kids.push(zrowui_ui.row<TableMsg>(zrowui_ui.Style.new().gap(pad), [
+            input<TableMsg>(raised, InputProps.new("$id-filter-${col.key}", low, "Lowest ${col.label}").with_placeholder("Min").with_auto_focus(true)
+                .with_invalid(!low.trim().is_empty() && data_number(low).is_none()), .FilterBound(false)).merge_style(zrowui_ui.Style.new().flex_grow(1.0f32).flex_shrink(1.0f32).flex_basis(0.0f32)),
+            input<TableMsg>(raised, InputProps.new("$id-filter-${col.key}-to", high, "Highest ${col.label}").with_placeholder("Max")
+                .with_invalid(!high.trim().is_empty() && data_number(high).is_none()), .FilterBound(true)).merge_style(zrowui_ui.Style.new().flex_grow(1.0f32).flex_shrink(1.0f32).flex_basis(0.0f32)),
+        ]))
+        .Date(op, a, b) => {
+            if op != .Before {
+                kids.push(input<TableMsg>(raised, InputProps.new("$id-filter-${col.key}", low, "From").with_placeholder("Nov 4 or 2026-11-04").with_auto_focus(true)
+                    .with_invalid(!low.trim().is_empty() && a.is_empty()), .FilterDay(false)))
+            }
+            if op != .After {
+                kids.push(input<TableMsg>(raised, InputProps.new("$id-filter-${col.key}-to", high, "Until").with_placeholder("Nov 30 or 2026-11-30").with_auto_focus(op == .Before)
+                    .with_invalid(!high.trim().is_empty() && b.is_empty()), .FilterDay(true)))
+            }
+        }
+        .Options(values, _) => {
+            let rows: Vec<zrowui_ui.View<TableMsg>> = []
+            let choices = data_choices(t, c)
+            for i in 0u64..choices.len() {
+                let on = values.contains(choices[i])
+                rows.push(zrowui_ui.row<TableMsg>(zrowui_ui.Style.new().height(k.size.control).gap(k.size.gap).padding_xy(k.size.item_px, 0.0f32).align_items(.Center)
+                    .border_radius(nested_radius(raised.popup_shape().container, pad, 0.0f32)).cursor(.Pointer).hover_bg(k.theme.hover).press_bg(k.theme.active).flex_shrink(0.0f32),
+                    [check_square<TableMsg>(raised, if on { .Checked } else { .Empty }, false), text<TableMsg>(raised, choices[i], .Body, k.theme.foreground)])
+                    .group("choice-mark").with_test_id("$id-option-$i").with_ax_role(zrowui_core_ax.role_id_from_name("checkBox").to_u16()).with_ax_label(choices[i])
+                    .with_state(.Checked, on).on_click(.ToggleOption(c, choices[i].clone())).with_transition(tween(.Fast)))
+            }
+            kids.push(zrowui_ui.scroll_area<TableMsg>(zrowui_ui.Style.new().max_height(half(260.0f32 * k.scale)).flex_shrink(1.0f32), [
+                zrowui_ui.col<TableMsg>(zrowui_ui.Style.new().flex_shrink(0.0f32), move rows).roving(.Vertical)]))
+        }
+        .Any => {}
+    }
+    popover<TableMsg>(k, PopupProps.new("$id-chip-${col.key}", true).with_width(width).with_placement(zrowui_ui.AnchoredPlacement.below().offset(4.0f32)),
+        zrowui_ui.col<TableMsg>(zrowui_ui.Style.new().gap(pad).padding(pad), move kids).on_submit(.EditFilter(.None)), .EditFilter(.None))
+}
+
+/// The values a filter by choice offers: those of the editor, or the tags in use.
+fn data_choices(t: DataTable, c: u64) -> Vec<str> {
+    match t.columns[c].editor {
+        .Select(options) => options.clone()
+        .Checkbox => ["Yes", "No"]
+        _ => {
+            let out: Vec<str> = []
+            for r in t.rows {
+                if c < r.cells.len() { if r.cells[c] is .Tags(tags) { for tag in tags { if !out.contains(tag) { out.push(tag.clone()) } } } }
+                if out.len() >= 40u64 { break }
+            }
+            out
+        }
+    }
+}
+
+fn data_toolbar(k: Kit, t: DataTable, id: str) -> zrowui_ui.View<TableMsg> {
+    let save_open = t.panel is .Save(_)
+    let search = InputProps.new("$id-search", t.view.search, "Search").with_placeholder("Search")
+    let glass = icon<TableMsg>(.Search, k.size.icon, k.theme.muted_foreground).merge_style(zrowui_ui.Style.new().margin_left(k.size.px - 1.0f32))
+    let editor = input_editor<TableMsg>(k, search, .Search).merge_style(zrowui_ui.Style.new().padding_xy(k.size.gap, 0.0f32))
+    let field = input_frame<TableMsg>(k, search, k.shape.input, [move glass, move editor]).merge_style(zrowui_ui.Style.new().height(k.size.control)
+        .flex_grow(1.0f32).flex_shrink(1.0f32).flex_basis(half(140.0f32 * k.scale)).max_width(half(240.0f32 * k.scale)))
+    let tools: Vec<zrowui_ui.View<TableMsg>> = [move field,
+        data_tool(k, "Filter", .Filter, t.menu == .AddFilter || t.has_column_filter(), .OpenMenu(if t.menu == .AddFilter { .Closed } else { .AddFilter })).with_test_id("$id-filters"),
+        data_tool(k, "Columns", .Sliders, t.menu == .Columns, .OpenMenu(if t.menu == .Columns { .Closed } else { .Columns })).with_test_id("$id-columns"),
+        data_tool(k, "Save view", .Bookmark, save_open, .Panel(if save_open { .Closed } else { .Save("") })).with_test_id("$id-save"),
+    ]
+    if t.panel is .Save(name) {
+        let raised = k.above(2u32)
+        let issue = t.view_name_error(name)
+        let pad = half(8.0f32 * k.scale)
+        let kids: Vec<zrowui_ui.View<TableMsg>> = [
+            input<TableMsg>(raised, InputProps.new("$id-view-name", name, "View name").with_placeholder("Name of the view").with_auto_focus(true)
+                .with_invalid(!name.is_empty() && !issue.is_empty()), .ViewName),
+        ]
+        if !name.is_empty() && !issue.is_empty() { kids.push(text<TableMsg>(raised, issue, .Caption, invalid_ink(raised)).with_test_id("$id-view-error")) }
+        kids.push(button<TableMsg>(raised, ButtonProps.new("Save view").with_disabled(!issue.is_empty()), .SaveView).with_test_id("$id-save-submit")
+            .merge_style(zrowui_ui.Style.new().align_self(.Stretch)))
+        tools.push(popover<TableMsg>(k, PopupProps.new("$id-save", true).with_width(half(240.0f32 * k.scale)).with_placement(zrowui_ui.AnchoredPlacement.below().offset(4.0f32)),
+            zrowui_ui.col<TableMsg>(zrowui_ui.Style.new().gap(pad).padding(pad), move kids).on_submit(.SaveView), .Panel(.Closed)))
+    }
+    let side = zrowui_ui.row<TableMsg>(zrowui_ui.Style.new().gap(half(4.0f32 * k.scale)).align_items(.Center).flex_grow(1.0f32).flex_basis(half(280.0f32 * k.scale))
+        .min_width(0.0f32).justify_content(.End), move tools)
+    let bar: Vec<zrowui_ui.View<TableMsg>> = []
+    if !t.views.is_empty() {
+        bar.push(zrowui_ui.row<TableMsg>(zrowui_ui.Style.new().gap(2.0f32).align_items(.Center).flex_wrap(.Wrap), data_views(k, t, id)).roving(.Horizontal))
+    }
+    bar.push(move side)
+    zrowui_ui.row<TableMsg>(zrowui_ui.Style.new().gap(k.size.gap).align_items(.Center).flex_wrap(.Wrap), move bar).with_key("tools")
+}
+
+fn data_footer(k: Kit, t: DataTable, p: DataPage, id: str) -> zrowui_ui.View<TableMsg> {
+    let muted = k.theme.muted_foreground
+    let words = text_style(k, .Caption, muted).tabular_nums().no_wrap()
+    let total = with_thousands("${p.roots}")
+    let noun = if p.roots == 1u64 { "row" } else { "rows" }
+    let state = if t.loading { "Loading" } else if p.checked > 0u64 { "${with_thousands("${p.checked}")} of ${with_thousands("${p.filtered.len()}")} selected" }
+        else if p.roots < t.rows.len() && t.has_active_filters() { "$total of ${with_thousands("${t.rows.len()}")} rows" } else { "$total $noun" }
+    let left: Vec<zrowui_ui.View<TableMsg>> = [zrowui_ui.text<TableMsg>(state, words.clone()).with_test_id("$id-count")]
+    let small = half((if k.size.variant == .Compact { 24.0f32 } else { 28.0f32 }) * k.scale)
+    if p.checked > 0u64 {
+        left.push(button_view<TableMsg>(k, ButtonProps.new("Clear").with_variant(.Ghost), .ClearSelection, false, small, k.size.icon)
+            .merge_style(zrowui_ui.Style.new().align_self(.Center)).with_test_id("$id-clear-selection"))
+    }
+    let kids: Vec<zrowui_ui.View<TableMsg>> = [
+        zrowui_ui.row<TableMsg>(zrowui_ui.Style.new().gap(half(4.0f32 * k.scale)).align_items(.Center).min_height(small), move left)]
+    if t.fill.is_none() {
+        let open = t.menu == .PageSize
+        let size_id = "$id-size"
+        let sizes: Vec<u64> = [10u64, 20u64, 50u64]
+        if !sizes.contains(t.page_size) { sizes = [t.page_size, 10u64, 20u64, 50u64] }
+        let right: Vec<zrowui_ui.View<TableMsg>> = [
+            zrowui_ui.text<TableMsg>("Rows per page", words.clone()),
+            button_view<TableMsg>(k, ButtonProps.new("${t.page_size}").with_variant(.Tertiary).with_icon_end(.ChevronsUpDown).with_active(open),
+                .OpenMenu(if open { .Closed } else { .PageSize }), false, small, k.size.icon - 2.0f32 * k.scale)
+                .merge_style(zrowui_ui.Style.new().align_self(.Center)).with_test_id(size_id).with_ax_label("${t.page_size} rows per page"),
+            zrowui_ui.text<TableMsg>("Page ${p.index + 1u64} of ${p.count}", words.margin_xy(half(8.0f32 * k.scale), 0.0f32)),
+            button_view<TableMsg>(k, ButtonProps.new("Previous page").with_icon(.ChevronLeft).with_variant(.Ghost).with_disabled(p.index == 0u64),
+                .Page(if p.index > 0u64 { p.index - 1u64 } else { 0u64 }), true, small, k.size.icon).merge_style(zrowui_ui.Style.new().align_self(.Center)).with_test_id("$id-prev"),
+            button_view<TableMsg>(k, ButtonProps.new("Next page").with_icon(.ChevronRight).with_variant(.Ghost).with_disabled(p.index + 1u64 >= p.count),
+                .Page(p.index + 1u64), true, small, k.size.icon).merge_style(zrowui_ui.Style.new().align_self(.Center)).with_test_id("$id-next"),
+        ]
+        if open {
+            let items = [MenuItem.new("$n", "$n").with_checked(n == t.page_size) for n in sizes]
+            right.push(table_menu(k, t, size_id, "$id-sizes", "Rows per page", move items, 96.0f32, false))
+        }
+        kids.push(zrowui_ui.row<TableMsg>(zrowui_ui.Style.new().gap(half(4.0f32 * k.scale)).align_items(.Center), move right))
+    }
+    zrowui_ui.row<TableMsg>(zrowui_ui.Style.new().align_items(.Center).justify_content(.SpaceBetween).flex_wrap(.Wrap).gap(k.size.gap), move kids).with_key("foot")
+}
+
+/// The table with views, search, filters, column menus, cell editing and pages. `input` is no longer needed: fields go by `id`.
+pub fn data_table<Msg>(k: Kit, t: DataTable, id: str, input: u32, wrap: fn(move TableMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let parts = zrowui_ui.KeptParts.new()
+    data_table_kept<Msg>(k, t, id, mut parts, wrap)
+}
+
+/// `data_table` that builds only the rows that changed. The host calls `parts.begin(full)` before each build and answers `kept_missing` with
+/// a full one, as `AppSession.mount_kept` does.
+pub fn data_table_kept<Msg>(k: Kit, t: DataTable, id: str, mut parts: zrowui_ui.KeptParts, wrap: fn(move TableMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    if t.is_remembered() { if t.cache is .Some(c) { return data_table_view(k, t, c.page, id, mut parts).map<TableMsg, Msg>(wrap) } }
+    data_table_view(k, t, t.compute(), id, mut parts).map<TableMsg, Msg>(wrap)
+}
+
+fn data_table_view(k: Kit, t: DataTable, p: DataPage, id: str, mut parts: zrowui_ui.KeptParts) -> zrowui_ui.View<TableMsg> {
+    let out: Vec<zrowui_ui.View<TableMsg>> = [data_toolbar(k, t, id)]
+    if t.has_column_filter() {
+        let chips: Vec<zrowui_ui.View<TableMsg>> = []
+        for c in t.view.order { if c < t.columns.len() && (t.view.filters[c].is_active() || t.filtering == .Some(c)) { chips.push(data_filter_chip(k, t, id, c)) } }
+        let small = half((if k.size.variant == .Compact { 24.0f32 } else { 28.0f32 }) * k.scale)
+        chips.push(button_view<TableMsg>(k, ButtonProps.new("Add filter").with_icon(.Plus).with_variant(.Ghost), .OpenMenu(.AddFilter), true, small, k.size.icon)
+            .merge_style(zrowui_ui.Style.new().align_self(.Center)).with_test_id("$id-add-filter"))
+        chips.push(button_view<TableMsg>(k, ButtonProps.new("Clear").with_variant(.Ghost), .ClearFilters, false, small, k.size.icon)
+            .merge_style(zrowui_ui.Style.new().align_self(.Center)).with_test_id("$id-clear-filters"))
+        out.push(zrowui_ui.row<TableMsg>(zrowui_ui.Style.new().gap(half(6.0f32 * k.scale)).flex_wrap(.Wrap).align_items(.Center), move chips).with_key("chips"))
+        if t.filtering is .Some(c) { out.push(data_filter_popover(k, t, id, c)) }
+    }
+    out.push(table_body(k, t, p, id, true, mut parts).with_key("body"))
+    out.push(data_footer(k, t, p, id))
+    if data_menu_view(k, t, id) is .Some(menu) { out.push(menu) }
+    zrowui_ui.col<TableMsg>(zrowui_ui.Style.new().gap(k.size.gap).min_width(0.0f32), move out)
+}

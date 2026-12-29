@@ -1,0 +1,80 @@
+namespace zrowui_fluidkit
+
+/// A validated native glyph. The cache key changes with the geometry, not the view identity.
+pub struct IconGlyph {
+    key: str
+    bytes: Vec<u8>
+}
+
+fn icon_glyph(move bytes: Vec<u8>) -> IconGlyph {
+    let id = std.hash.fnv1a(bytes.view_of())
+    IconGlyph { key: "fk-glyph:$id", bytes: move bytes }
+}
+
+pub fn IconGlyph.new(move bytes: Vec<u8>) -> IconGlyph fails { zrowui_core_anim.AnimError } {
+    zrowui_core_anim.vector_validate(bytes.view_of())?
+    if zrowui_core_anim.vector_is_svg(bytes.view_of()) { fail .Version }
+    icon_glyph(move bytes)
+}
+
+pub fn IconGlyph.lucide(name: IconName) -> IconGlyph {
+    icon_glyph(icon_vector(name, ICON_STROKE))
+}
+
+/// In VZEC v1 the width is the third word of a layer header. Preserve fills and path commands.
+pub fn IconGlyph.with_stroke_width(move glyph: IconGlyph, width: f32) -> IconGlyph {
+    let bytes = move glyph.bytes
+    let count = zrowui_core_anim.vector_layer_count(bytes.view_of())
+    for i in 0u32..count {
+        let layer = zrowui_core_anim.vector_layer(bytes.view_of(), i)
+        if layer.kind == .Stroke {
+            let start = layer.body_start - zrowui_core_anim.VECTOR_LAYER_SIZE + 8u64
+            let field = bytes.slice_mut(start, start + 4u64)
+            zrowui_core_anim.write_f32_le(mut field, 0u64, width)
+        }
+    }
+    icon_glyph(move bytes)
+}
+
+/// Use a custom vector directly, without applying a role lookup or changing its stroke.
+pub fn custom_icon<Msg>(glyph: IconGlyph, px: f32, ink: zrowui_core_tree.Color) -> zrowui_ui.View<Msg> {
+    icon_draw<Msg>(glyph.key, glyph.bytes.clone(), px, ink)
+}
+
+pub struct IconProvider {
+    glyphs: Map<str, IconGlyph>
+}
+
+pub fn IconProvider.new() -> IconProvider { IconProvider { glyphs: Map.new() } }
+
+/// Override a standard key such as "star", or register a new application key.
+pub fn IconProvider.with_glyph(move p: IconProvider, key: str, move glyph: IconGlyph) -> IconProvider {
+    p.glyphs.insert(icon_key(key, false), glyph.clone().with_stroke_width(ICON_STROKE))
+    p.glyphs.insert(icon_key(key, true), glyph.with_stroke_width(ICON_STROKE_ACTIVE))
+    p
+}
+
+pub fn IconProvider.resolve(p: IconProvider, key: str) -> Option<IconGlyph> {
+    if p.glyphs.get_cloned(icon_key(key, false)) is .Some(glyph) { return .Some(glyph) }
+    for name in icon_names() {
+        if name.key_name() == key { return .Some(IconGlyph.lucide(name)) }
+    }
+    .None
+}
+
+/// Bind built-in roles in a finished subtree. Inner providers seal their own defaults,
+/// so an outer scope cannot replace either an inner override or its Lucide fallback.
+pub fn IconProvider.apply<Msg>(p: IconProvider, move tree: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    for i in 0u64..tree.nodes.len() {
+        if tree.nodes[i].props.rare.is_empty() { continue }
+        let key = tree.nodes[i].props.rare[0].vector_key.clone()
+        if !key.starts_with("fk-icon:") { continue }
+        if p.glyphs.get_view(key) is .Some(glyph) {
+            tree.nodes[i].props.rare[0].vector_key = glyph.key.clone()
+            tree.nodes[i].props.rare[0].vector_bytes = glyph.bytes.clone()
+        } else {
+            tree.nodes[i].props.rare[0].vector_key = "scoped:$key"
+        }
+    }
+    tree
+}

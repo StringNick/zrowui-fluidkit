@@ -1,0 +1,75 @@
+namespace zrowui_fluidkit
+
+/// The tokens as `kind:text`, one after another.
+fn token_words(language: CodeLanguage, source: str) -> str {
+    std.text.join(["${t.kind}:${source[t.start..t.end]}" for t in highlight_code(language, source)], " ").replace("CodeTokenKind.", "")
+}
+
+test "blood: keywords, types, calls, members, numbers, text and comments" {
+    assert token_words(.Blood, "pub fn add(a: u32) -> Kit { k.size + 1.5f32 } // sum") ==
+        "Keyword:pub Keyword:fn Function:add Property:a Type:u32 Type:Kit Property:size Number:1.5f32 Comment:// sum"
+    assert token_words(.Blood, "for i in 0u64..n { row<Msg>(\"a \\\" b\") }") ==
+        "Keyword:for Keyword:in Number:0u64 Function:row Type:Msg Text:\"a \\\" b\""
+}
+
+test "typescript: template text and block comments cross lines, a member named like a keyword is no keyword" {
+    assert token_words(.TypeScript, "const s = `a\nb`; /* x\ny */ map.delete(id)") ==
+        "Keyword:const Text:`a\nb` Comment:/* x\ny */ Function:delete"
+    assert token_words(.TypeScript, "if (ok) return null") == "Keyword:if Keyword:return Constant:null"
+}
+
+test "json: keys apart from values" {
+    assert token_words(.Json, "{\"name\": \"Oslo\", \"gain\" : -3.5, \"on\": true}") ==
+        "Property:\"name\" Text:\"Oslo\" Property:\"gain\" Number:-3.5 Property:\"on\" Constant:true"
+}
+
+test "shell: the command, its flags, variables and comments" {
+    assert token_words(.Shell, "# build\nMODE=dev blood build --dev | tee \"$$LOG\" && cd $${OUT}") ==
+        "Comment:# build Constant:MODE Function:blood Property:--dev Function:tee Text:\"$$LOG\" Function:cd Constant:$${OUT}"
+}
+
+test "unfinished and foreign code never breaks the lexer, and tokens stay in order" {
+    for language in [CodeLanguage.Plain, CodeLanguage.Blood, CodeLanguage.TypeScript, CodeLanguage.Json, CodeLanguage.Shell] {
+        for source in ["", "\"", "\"a\\", "/*", "/", "$$", "$${", "'", "`x", "Привет \"мир", "1..", "@", "\n\n", "a\\\n\"b"] {
+            let at = 0u64
+            for t in highlight_code(language, source) {
+                assert t.start >= at && t.end > t.start && t.end <= source.len()
+                at = t.end
+            }
+        }
+    }
+    assert highlight_code(.Plain, "let x = 1").is_empty()
+    assert CodeLanguage.from_name("src/main.blood") == .Blood && CodeLanguage.from_name("TSX") == .TypeScript
+    assert CodeLanguage.from_name("notes") == .Plain
+}
+
+fn channel(v: u8) -> f32 {
+    let c = v.to_f32() / 255.0f32
+    if c <= 0.04045f32 { c / 12.92f32 } else { std.f32.pow((c + 0.055f32) / 1.055f32, 2.4f32) }
+}
+fn luminance(c: zrowui_core_tree.Color) -> f32 { 0.2126f32 * channel(c.r) + 0.7152f32 * channel(c.g) + 0.0722f32 * channel(c.b) }
+fn contrast_of(a: zrowui_core_tree.Color, b: zrowui_core_tree.Color) -> f32 {
+    let x = luminance(a)
+    let y = luminance(b)
+    (std.f32.max(x, y) + 0.05f32) / (std.f32.min(x, y) + 0.05f32)
+}
+
+test "every code colour reaches 4.5:1 on the block and on each marked line, in both themes" {
+    for k in [Kit.light(), Kit.dark()] {
+        for level in 1u32..5u32 {
+            let base = over(k.with_level(level).surface(), code_surface(k))
+            let grounds = [base, over(base, code_mark_fill(k, .Highlighted)), over(base, code_mark_fill(k, .Added)), over(base, code_mark_fill(k, .Removed))]
+            for ground in grounds {
+                assert contrast_of(code_muted(k), ground) >= 4.5f32
+                for kind in [CodeTokenKind.Keyword, CodeTokenKind.Type, CodeTokenKind.Function, CodeTokenKind.Property, CodeTokenKind.Text, CodeTokenKind.Number, CodeTokenKind.Constant, CodeTokenKind.Comment] {
+                    assert contrast_of(code_ink(k, kind), ground) >= 4.5f32
+                }
+            }
+        }
+    }
+}
+
+test "marks: the last one on a line wins" {
+    let p = CodeBlockProps.new("c", .Blood, "a\nb\nc").with_mark(.Highlighted, 1u64, 3u64).with_mark(.Added, 2u64, 2u64)
+    assert p.mark_of(1u64) == .Some(.Highlighted) && p.mark_of(2u64) == .Some(.Added) && p.mark_of(4u64).is_none()
+}

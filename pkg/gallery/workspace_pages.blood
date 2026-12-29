@@ -1,0 +1,406 @@
+namespace fluid_gallery
+
+pub struct WorkspaceState {
+    pub nav: zrowui_fluidkit.SidebarNav
+    pub icons: zrowui_fluidkit.SidebarNav
+    pub toc: zrowui_fluidkit.TocState
+    pub rail: zrowui_fluidkit.TocState
+    tops: Vec<f32>
+    pub section: u64
+    article_y: f64
+    article_max: f32
+    article_now: f32
+    jumps: u64
+    pub query: str
+    pub takes: zrowui_fluidkit.FluidHover
+    pub take: str
+    pub kept: Vec<str>
+    pub board: zrowui_fluidkit.BoardState
+    /// No hover to wait for: the board is as narrow as a phone.
+    pub narrow: bool
+}
+
+pub fn WorkspaceState.new() -> WorkspaceState {
+    let cols: Vec<zrowui_fluidkit.BoardColumnData> = [
+        zrowui_fluidkit.BoardColumnData.new("in-progress", "In progress"),
+        zrowui_fluidkit.BoardColumnData.new("review", "Review"),
+        zrowui_fluidkit.BoardColumnData.new("done", "Done"),
+    ]
+    let cards: Vec<zrowui_fluidkit.BoardCardData> = [
+        zrowui_fluidkit.BoardCardData.new("workspace-task-0", "Balance the room tone", "Lou", 0u64).with_tag("Sound", .Blue).with_meta("Mar 12"),
+        zrowui_fluidkit.BoardCardData.new("workspace-task-1", "Choose a cover photo from the pier", "Yuna", 0u64).with_tag("Artwork", .Violet).with_meta("Mar 14"),
+        zrowui_fluidkit.BoardCardData.new("workspace-task-3", "Write the liner notes", "Mika", 0u64).with_meta("Mar 18"),
+        zrowui_fluidkit.BoardCardData.new("workspace-task-4", "Check the ferry recording for clipping", "Alex", 1u64).with_tag("Sound", .Blue).with_meta("Mar 9"),
+        zrowui_fluidkit.BoardCardData.new("workspace-task-2", "Trim the lead-in", "Alex", 2u64).with_tag("Sound", .Blue).with_meta("Mar 2"),
+        zrowui_fluidkit.BoardCardData.new("workspace-task-5", "Ask the harbour for permission", "Lou", 2u64).with_meta("Feb 27"),
+    ]
+    let icons = zrowui_fluidkit.SidebarNav.new("favourites", "tape-club")
+    icons.collapsed = true
+    WorkspaceState {
+        icons: move icons,
+        nav: zrowui_fluidkit.SidebarNav.new("harbour", "field-notes"),
+        toc: zrowui_fluidkit.TocState.new(),
+        rail: zrowui_fluidkit.TocState.new(),
+        tops: [0.0f32 for _ in 0u64..article().len()],
+        section: 0u64,
+        article_y: 0.0f64,
+        article_max: 0.0f32,
+        article_now: 0.0f32,
+        jumps: 0u64,
+        query: "",
+        takes: zrowui_fluidkit.FluidHover.new(),
+        take: "oslo",
+        kept: ["bergen"],
+        board: zrowui_fluidkit.BoardState.new(move cols, move cards),
+        narrow: false,
+    }
+}
+
+pub enum WorkspaceMsg {
+    Nav(zrowui_fluidkit.SidebarMsg),
+    Icons(zrowui_fluidkit.SidebarMsg),
+    Toc(zrowui_fluidkit.TocMsg),
+    Rail(zrowui_fluidkit.TocMsg),
+    Heading(u64),
+    Article,
+    Filter, ClearFilter,
+    Takes(zrowui_fluidkit.FluidHoverMsg),
+    Keep,
+    Next,
+    Board(zrowui_fluidkit.BoardMsg),
+    BoardPane,
+}
+
+fn sidebar_items() -> Vec<zrowui_fluidkit.SidebarItem> {
+    [
+        zrowui_fluidkit.SidebarItem.new("inbox", "Inbox", .Inbox).with_badge("3"),
+        zrowui_fluidkit.SidebarItem.new("recordings", "Recordings", .Folder),
+        zrowui_fluidkit.SidebarItem.new("harbour", "Harbour", .File).with_parent("recordings"),
+        zrowui_fluidkit.SidebarItem.new("forest", "Forest", .File).with_parent("recordings"),
+        zrowui_fluidkit.SidebarItem.new("city", "City at night", .File).with_parent("recordings"),
+        zrowui_fluidkit.SidebarItem.new("favourites", "Favourites", .Star).with_badge("12"),
+        zrowui_fluidkit.SidebarItem.new("team", "Team notes", .Users).with_group("Shared").with_dot(true),
+        zrowui_fluidkit.SidebarItem.new("archive", "Archive", .Archive).with_group("Shared"),
+    ]
+}
+
+struct Take { id: str, title: str, detail: str, place: str, length: str, day: str, gear: str }
+
+fn demo_takes() -> Vec<Take> {
+    [
+        Take { id: "oslo", title: "Footsteps on the docks", detail: "Oslo, 07:10", place: "Aker Brygge, Oslo", length: "4:32", day: "March 9", gear: "Stereo pair" },
+        Take { id: "bergen", title: "Rain on a tin roof", detail: "Bergen, 18:45", place: "Bryggen, Bergen", length: "12:08", day: "March 6", gear: "Contact microphone" },
+        Take { id: "tromso", title: "Wind in the bridge cables", detail: "Tromsø, 22:05", place: "Tromsø Bridge", length: "7:51", day: "March 2", gear: "Contact microphone" },
+        Take { id: "svolvaer", title: "Ropes and gulls", detail: "Svolvær, 05:20", place: "Outer pier, Svolvær", length: "9:14", day: "February 27", gear: "Stereo pair" },
+    ]
+}
+
+fn matching_takes(q: str) -> Vec<Take> {
+    demo_takes().filter { t => zrowui_fluidkit.menu_matches(zrowui_fluidkit.MenuItem.new(t.id, "${t.title} ${t.detail}"), q) }
+}
+
+struct Chapter { id: str, title: str, level: u32, text: str }
+
+fn article() -> Vec<Chapter> {
+    [
+        Chapter { id: "before", title: "Before you leave", level: 0u32, text: "Charge everything the evening before and format the cards at home. Write the date on the first take by saying it out loud: the clock of a recorder is wrong more often than you are." },
+        Chapter { id: "bag", title: "What to pack", level: 1u32, text: "A stereo pair, one contact microphone, two windshields and more cable than you think. Leave the long stand at home. A small clamp holds on railings, ropes and doors." },
+        Chapter { id: "weather", title: "Reading the weather", level: 1u32, text: "Wind matters more than rain. Anything above five metres a second will be in the recording, whatever you put over the microphone. Early mornings are calm, and so is the hour after a shower." },
+        Chapter { id: "place", title: "At the place", level: 0u32, text: "Stand still for five minutes before you press record. The birds come back, people stop looking at you, and you begin to hear what is there all the time." },
+        Chapter { id: "level", title: "Setting the level", level: 1u32, text: "Aim for peaks around minus twelve. Quiet can be made louder later. A take that clipped once is lost." },
+        Chapter { id: "length", title: "How long to stay", level: 1u32, text: "Longer than feels sensible. The good minute is usually the last one, after you have stopped waiting for it." },
+        Chapter { id: "after", title: "Afterwards", level: 0u32, text: "Copy the files twice before you listen to them. Then write three lines about the place while you still remember the smell of it." },
+    ]
+}
+
+fn toc_items() -> Vec<zrowui_fluidkit.TocItem> { [zrowui_fluidkit.TocItem.new(c.id, c.title, c.level) for c in article()] }
+
+fn go_to_section(mut s: WorkspaceState, i: u64) {
+    if i >= s.tops.len() { return }
+    // The same place asked for twice has to be a new offset, or a reader who scrolled away stays there.
+    s.jumps += 1u64
+    s.article_y = std.f64.max(0.0f64, s.tops[i].to_f64() - 12.0f64) + (s.jumps % 2u64).to_f64() * 0.25f64
+    s.section = i
+}
+
+fn keep_take(mut s: WorkspaceState) {
+    if s.kept.contains(s.take) { let id = s.take.clone(); s.kept = s.kept.filter { k => k != id } } else { s.kept.push(s.take.clone()) }
+}
+
+pub fn update_workspace(mut s: WorkspaceState, move msg: WorkspaceMsg, ev: zrowui_ui.UiEvent) {
+    match move msg {
+        .Nav(m) => {
+            let effect = s.nav.update(sidebar_items(), move m, ev)
+            if effect is .Some(.User(page)) { s.nav.active = page.clone() }
+        }
+        .Icons(m) => {
+            let effect = s.icons.update(sidebar_items(), move m, ev)
+            if effect is .Some(.User(page)) { s.icons.active = page.clone() }
+        }
+        .Toc(m) => if s.toc.update(m, ev) is .Some(i) { go_to_section(mut s, i) }
+        .Rail(m) => if s.rail.update(m, ev) is .Some(i) { go_to_section(mut s, i); let _ = s.rail.update(.Close, ev) }
+        .Heading(i) => if i < s.tops.len() { s.tops[i] = ev.box_y }
+        .Article => { s.article_now = ev.scroll_y; s.article_max = ev.max_y; s.section = zrowui_fluidkit.toc_current(s.tops, ev.scroll_y, ev.max_y, 32.0f32) }
+        .Filter => { s.query = ev.value.clone(); s.takes = zrowui_fluidkit.FluidHover.new() }
+        .ClearFilter => { s.query = ""; s.takes = zrowui_fluidkit.FluidHover.new() }
+        .Takes(m) => if s.takes.update(move m, ev) is .Some(i) {
+            let found = matching_takes(s.query)
+            if i.to_u64() < found.len() { s.take = found[i.to_u64()].id.clone() }
+        }
+        .Keep => keep_take(mut s)
+        .Next => {
+            let found = matching_takes(s.query)
+            for i in 0u64..found.len() {
+                if found[i].id == s.take { s.take = found[(i + 1u64) % found.len()].id.clone(); break }
+            }
+        }
+        .Board(m) => { let _ = s.board.update(move m, ev) }
+        .BoardPane => s.narrow = ev.box_w < 620.0f32
+    }
+}
+
+fn workspace_nav(move m: zrowui_fluidkit.SidebarMsg) -> Msg { .Workspace(.Nav(move m)) }
+fn workspace_toc(move m: zrowui_fluidkit.TocMsg) -> Msg { .Workspace(.Toc(m)) }
+fn workspace_rail(move m: zrowui_fluidkit.TocMsg) -> Msg { .Workspace(.Rail(m)) }
+fn workspace_takes(move m: zrowui_fluidkit.FluidHoverMsg) -> Msg { .Workspace(.Takes(m)) }
+fn workspace_board(move m: zrowui_fluidkit.BoardMsg) -> Msg { .Workspace(.Board(move m)) }
+fn workspace_icons(move m: zrowui_fluidkit.SidebarMsg) -> Msg { .Workspace(.Icons(move m)) }
+
+fn sidebar_props(id: str) -> zrowui_fluidkit.SidebarProps {
+    zrowui_fluidkit.SidebarProps.new(id, sidebar_items())
+        .with_workspaces([
+            zrowui_fluidkit.MenuItem.new("field-notes", "Field notes"), zrowui_fluidkit.MenuItem.new("night-radio", "Night radio"),
+            zrowui_fluidkit.MenuItem.new("tape-club", "Tape club"),
+        ])
+        .with_user("Mika Park", "Editor", [
+            zrowui_fluidkit.MenuItem.new("profile", "Profile").with_icon(.User), zrowui_fluidkit.MenuItem.new("settings", "Settings").with_icon(.Settings).with_shortcut("⌘+,"),
+        ])
+}
+
+fn two_line(k: zrowui_fluidkit.Kit, glyph: zrowui_fluidkit.IconName, title: str, detail: str, end: str) -> zrowui_ui.View<Msg> {
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(k.size.px).padding_xy(k.size.px, k.size.item_py).min_width(0.0f32).border_radius(k.shape.item), [
+        zrowui_fluidkit.icon<Msg>(glyph, k.size.icon, k.theme.muted_foreground),
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().min_width(0.0f32).flex_grow(1.0f32).flex_basis(0.0f32), [
+            zrowui_ui.text<Msg>(title, zrowui_fluidkit.text_style(k, .Body, k.theme.foreground).no_wrap().ellipsis()),
+            zrowui_ui.text<Msg>(detail, zrowui_fluidkit.text_style(k, .Caption, k.theme.muted_foreground).no_wrap().ellipsis()),
+        ]),
+        zrowui_ui.text<Msg>(end, zrowui_fluidkit.text_style(k, .Caption, k.theme.muted_foreground).tabular_nums().no_wrap().flex_shrink(0.0f32)),
+    ])
+}
+
+fn sidebar_content(k: zrowui_fluidkit.Kit, active: str) -> (str, Vec<zrowui_ui.View<Msg>>) {
+    match active {
+        "inbox" => ("Inbox", [
+            two_line(k, .MessageSquare, "Lou commented on the dock take", "The gulls at 2:10 are perfect", "8:14"), two_line(k, .Upload, "Yuna added three photos", "Cover candidates for the harbour", "Mon"),
+            two_line(k, .User, "Alex joined Field notes", "Invited by you", "Sun"),
+        ]),
+        "harbour" => ("Harbour", [
+            two_line(k, .FileText, "Footsteps on the docks", "Oslo, a slow walk from end to end", "4:32"), two_line(k, .FileText, "Ropes and gulls", "Svolvær, before the boats", "9:14"),
+            two_line(k, .FileText, "Rain on a tin roof", "Bergen, by the smokehouse", "12:08"), two_line(k, .FileText, "First ferry", "Horn at 1:20, keep the level low", "3:05"),
+            two_line(k, .FileText, "Under the footbridge", "Second microphone only", "6:40"),
+        ]),
+        "forest" => ("Forest", [
+            two_line(k, .FileText, "Birch in light wind", "Dry leaves, very quiet", "8:20"), two_line(k, .FileText, "Woodpecker, two trees away", "Three short bursts", "1:12"),
+        ]),
+        "city" => ("City at night", [
+            two_line(k, .FileText, "Last tram", "Depot side, doors at the end", "2:48"), two_line(k, .FileText, "Snow plough on Storgata", "Passes twice", "5:16"),
+        ]),
+        "favourites" => ("Favourites", [
+            two_line(k, .Star, "Rain on a tin roof", "Harbour", "12:08"), two_line(k, .Star, "Birch in light wind", "Forest", "8:20"), two_line(k, .Star, "Last tram", "City at night", "2:48"),
+        ]),
+        "team" => ("Team notes", [
+            two_line(k, .NotebookPen, "Plan for Friday", "Changed by Lou", "9:02"), two_line(k, .NotebookPen, "Who has the windshields?", "Yuna, Alex", "Tue"),
+        ]),
+        "archive" => ("Archive", []),
+        "profile" => ("Profile", [two_line(k, .User, "Mika Park", "Editor in Field notes", ""), two_line(k, .MessageSquare, "mika@fieldnotes.example", "Mail", "")]),
+        _ => ("Settings", [two_line(k, .Sun, "Appearance", "Follows the system", ""), two_line(k, .Download, "Downloads", "Keep the last ten takes", "")]),
+    }
+}
+
+fn sidebar_body(k: zrowui_fluidkit.Kit, p: zrowui_fluidkit.SidebarProps, nav: zrowui_fluidkit.SidebarNav, send: fn(move zrowui_fluidkit.SidebarMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let (title, rows) = sidebar_content(k, nav.active)
+    let count = rows.len()
+    let label = if count == 0u64 { "" } else if count == 1u64 { "1 item" } else { "$count items" }
+    let list = if rows.is_empty() { zrowui_fluidkit.empty_state<Msg>(k, .Archive, "Nothing archived", "Takes you archive move here.", []) }
+        else { zrowui_fluidkit.scroll_area<Msg>(k, zrowui_fluidkit.ScrollAreaProps { fades: true, fade_reach: 16.0f32 }, zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(0.0f32).gap(2.0f32).padding(k.size.item_px), move rows) }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().flex_grow(1.0f32).min_height(0.0f32).min_width(0.0f32), [
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(k.size.gap).padding_xy(k.size.px, k.size.item_py).border_bottom(1.0f32, k.theme.border).flex_shrink(0.0f32), [
+            zrowui_fluidkit.sidebar_trigger<Msg>(k, p, nav, send), zrowui_fluidkit.text<Msg>(k, title, .Subtitle, k.theme.foreground), zrowui_ui.spacer<Msg>(1.0f32),
+            zrowui_fluidkit.text<Msg>(k, label, .Caption, k.theme.muted_foreground),
+        ]), move list,
+    ])
+}
+
+fn article_view(k: zrowui_fluidkit.Kit, w: WorkspaceState) -> zrowui_ui.View<Msg> {
+    let chapters = article()
+    let blocks: Vec<zrowui_ui.View<Msg>> = [zrowui_fluidkit.text<Msg>(k, "Recording outdoors", .Title, k.theme.foreground)]
+    for i in 0u64..chapters.len() {
+        blocks.push(zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(6.0f32).flex_shrink(0.0f32), [
+            zrowui_ui.text<Msg>(chapters[i].title, zrowui_fluidkit.text_style(k, if chapters[i].level == 0u32 { .Subtitle } else { .Body }, k.theme.foreground).font_weight(600u16)).with_role("heading"),
+            zrowui_ui.text<Msg>(chapters[i].text, zrowui_fluidkit.text_style(k, .Body, k.theme.muted_foreground)).selectable(),
+        ]).with_key(chapters[i].id).on_layout(.Workspace(.Heading(i))))
+    }
+    let page = zrowui_fluidkit.scroll_area<Msg>(k, zrowui_fluidkit.ScrollAreaProps { fades: true, fade_reach: 24.0f32 },
+        zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(0.0f32).gap(20.0f32).padding_tblr(20.0f32, 36.0f32, 20.0f32, 20.0f32), move blocks)
+        .below(560.0f32, zrowui_ui.Style.new().margin_right(32.0f32).padding_tblr(20.0f32, 8.0f32, 20.0f32, 20.0f32))
+        .with_test_id("article").with_ax_label("Recording outdoors").on_scroll(.Workspace(.Article))
+    if w.jumps > 0u64 { page = page.with_scroll_offset(0.0f64, w.article_y) }
+    let items = toc_items()
+    let beside = zrowui_ui.col<Msg>(zrowui_ui.Style.new().width(k.scale * 196.0f32).flex_shrink(0.0f32).padding(16.0f32).border_left(1.0f32, k.theme.border), [
+        zrowui_fluidkit.table_of_contents<Msg>(k, "article-toc", "On this page", items, w.section, w.toc, workspace_toc),
+    ]).hide_below(560.0f32)
+    let corner = zrowui_ui.col<Msg>(zrowui_ui.Style.new().position(.Absolute).top(16.0f32).right(8.0f32).z_index(2i32), [
+        zrowui_fluidkit.table_of_contents_rail<Msg>(k, "article-rail", items, w.section, w.rail, workspace_rail),
+    ]).hide_from(560.0f32)
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().width_pct(100.0f32).height(k.scale * 380.0f32).border_radius(k.shape.container).border(1.0f32, k.theme.border)
+        .background_color(k.above(2u32).surface()).clip(true).flex_shrink(0.0f32), [move page, move beside, move corner]).container()
+}
+
+pub fn sidebar_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let w = s.workspace
+    let p = sidebar_props("workspace-nav")
+    let live = zrowui_fluidkit.sidebar_frame<Msg>(k, p, w.nav, k.scale * 460.0f32, sidebar_body(k.above(2u32), p, w.nav, workspace_nav), workspace_nav)
+    let narrow = sidebar_props("workspace-icons")
+    narrow.drawer_below = 0.0f32
+    let rail = zrowui_fluidkit.sidebar_frame<Msg>(k, narrow, w.icons, k.scale * 320.0f32, sidebar_body(k.above(2u32), narrow, w.icons, workspace_icons), workspace_icons)
+    stack([
+        bare_section(k, "Sidebar", "Fold it to its icons, or open a folder with the arrow keys. In a narrow window it becomes a drawer.", move live),
+        bare_section(k, "Icons only", "The names move to tooltips.", move rail),
+        bare_section(k, "Table of contents", "The mark follows the section you are reading.", article_view(k, w)),
+    ])
+}
+
+fn fact(k: zrowui_fluidkit.Kit, label: str, value: str) -> zrowui_ui.View<Msg> {
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(k.size.gap).align_items(.Center).padding_xy(0.0f32, 6.0f32).border_bottom(1.0f32, k.theme.border), [
+        zrowui_fluidkit.text<Msg>(k, label, .Body, k.theme.muted_foreground).merge_style(zrowui_ui.Style.new().width(k.scale * 84.0f32).flex_shrink(0.0f32)),
+        zrowui_ui.text<Msg>(value, zrowui_fluidkit.text_style(k, .Body, k.theme.foreground).min_width(0.0f32).overflow_wrap(.Anywhere).tabular_nums()),
+    ])
+}
+
+/// The loudness of a take, bar by bar.
+fn wave(k: zrowui_fluidkit.Kit, seed: u64) -> zrowui_ui.View<Msg> {
+    let bars: Vec<zrowui_ui.View<Msg>> = []
+    let n = seed * 7919u64 + 17u64
+    for i in 0u64..56u64 {
+        n = (n * 1103515245u64 + 12345u64) % 2147483648u64
+        let swell = std.f32.abs(std.f32.sin((i + seed * 9u64).to_f32() * 0.16f32))
+        let height = 4.0f32 + (n % 100u64).to_f32() / 100.0f32 * 18.0f32 + swell * 26.0f32
+        bars.push(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(0.0f32).max_width(4.0f32).height(height * k.scale).border_radius(2.0f32)
+            .background_color(if i < 20u64 { k.theme.foreground } else { zrowui_fluidkit.alpha_f(k.theme.foreground, 0.25f32) }), []))
+    }
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(k.scale * 64.0f32).gap(2.0f32).align_items(.Center).justify_content(.SpaceBetween).flex_shrink(0.0f32), move bars).with_role("img").with_ax_label("Loudness of the take")
+}
+
+pub fn workbench_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let w = s.workspace
+    let found = matching_takes(w.query)
+    let all = demo_takes()
+    let at = 0u64
+    for i in 0u64..all.len() { if all[i].id == w.take { at = i } }
+    let kept = w.kept.contains(w.take)
+    let list: Vec<zrowui_ui.View<Msg>> = [
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().padding(k.size.item_px).flex_shrink(0.0f32), [
+            zrowui_fluidkit.sidebar_search_field<Msg>(k, 8111u32, w.query, .Workspace(.Filter)).with_test_id("workspace-search"),
+        ]),
+    ]
+    if found.is_empty() {
+        list.push(zrowui_fluidkit.empty_state<Msg>(k, .Search, "No recordings", "Try a place or a sound.", [
+            zrowui_fluidkit.button<Msg>(k.with_size(.Compact), zrowui_fluidkit.ButtonProps.new("Clear search").with_variant(.Tertiary), .Workspace(.ClearFilter)),
+        ]))
+    } else {
+        let rows: Vec<zrowui_ui.View<Msg>> = []
+        for t in found {
+            let row = zrowui_fluidkit.list_row<Msg>(k, if w.kept.contains(t.id) { .Bookmark } else { .FileText }, t.title, t.detail, t.id == w.take)
+            if t.id == "oslo" { row = row.with_test_id("workspace-result") }
+            rows.push(row.with_key(t.id))
+        }
+        list.push(zrowui_ui.col<Msg>(zrowui_ui.Style.new().padding_tblr(0.0f32, k.size.item_px, k.size.item_px, k.size.item_px), [
+            zrowui_fluidkit.fluid_list<Msg>(k, zrowui_fluidkit.FluidListProps.new("workspace-takes"), w.takes, move rows, workspace_takes),
+        ]))
+    }
+    let side = zrowui_ui.col<Msg>(zrowui_ui.Style.new().width(k.scale * 252.0f32).flex_shrink(0.0f32), move list)
+        .below(560.0f32, zrowui_ui.Style.new().width_pct(100.0f32))
+    let detail = zrowui_ui.col<Msg>(zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(0.0f32).min_width(0.0f32).background_color(k.above(2u32).surface()), [
+        zrowui_fluidkit.pane_header<Msg>(k, all[at].title, [
+            zrowui_fluidkit.icon_button<Msg>(k, if kept { "Remove bookmark" } else { "Bookmark" }, .Bookmark, .Default, .Workspace(.Keep)).with_test_id("workspace-keep"),
+        ]),
+        zrowui_ui.divider<Msg>(k.theme.border, 1.0f32),
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().padding(k.size.px + 4.0f32).gap(k.size.px).flex_grow(1.0f32), [
+            wave(k, at),
+            zrowui_ui.col<Msg>(zrowui_ui.Style.new(), [fact(k, "Place", all[at].place), fact(k, "Recorded", all[at].day), fact(k, "Length", all[at].length), fact(k, "Gear", all[at].gear).merge_style(zrowui_ui.Style.new().border_bottom(0.0f32, k.theme.border))]),
+        ]),
+        zrowui_fluidkit.workbench_action_band<Msg>(k, [
+            zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new("Next take").with_variant(.Ghost), .Workspace(.Next)).with_test_id("workspace-next"),
+            zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new(if kept { "Remove bookmark" } else { "Bookmark" }), .Workspace(.Keep)),
+        ]),
+    ]).below(560.0f32, zrowui_ui.Style.new().width_pct(100.0f32).flex_basis_pct(100.0f32))
+    let status = zrowui_fluidkit.status_bar<Msg>(k, [
+        zrowui_fluidkit.status_bar_segment<Msg>(k, .GitBranch, "spring-session", k.theme.muted_foreground).hide_below(420.0f32),
+        zrowui_fluidkit.status_bar_segment<Msg>(k, .Bookmark, "${w.kept.len()} bookmarked", k.theme.muted_foreground), zrowui_ui.spacer<Msg>(1.0f32),
+        zrowui_fluidkit.text<Msg>(k, "${found.len()} of ${all.len()} recordings", .Caption, k.theme.muted_foreground),
+    ])
+    let bench = zrowui_fluidkit.workbench_panel<Msg>(k, [
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().min_width(0.0f32).min_height(k.scale * 380.0f32), [
+            move side,
+            zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().width(1.0f32).flex_shrink(0.0f32).background_color(k.theme.border), []).below(560.0f32, zrowui_ui.Style.new().width_pct(100.0f32).height(1.0f32)),
+            move detail,
+        ]).below(560.0f32, zrowui_ui.Style.new().flex_col()), move status,
+    ]).container()
+    let results = zrowui_fluidkit.workbench_panel<Msg>(k, [
+        zrowui_fluidkit.result_row<Msg>(k, "harbour-morning.wav", "Recordings, 48 MB", true, .Workspace(.ClearFilter)), zrowui_ui.divider<Msg>(k.theme.border, 1.0f32),
+        zrowui_fluidkit.result_row<Msg>(k, "harbour-map.pdf", "Documents, 420 KB", false, .Workspace(.ClearFilter)), zrowui_ui.divider<Msg>(k.theme.border, 1.0f32),
+        zrowui_fluidkit.result_row<Msg>(k, "Harbour permissions", "Team notes", false, .Workspace(.ClearFilter)),
+    ])
+    let blank = zrowui_fluidkit.workbench_panel<Msg>(k, [zrowui_fluidkit.empty_state<Msg>(k, .Inbox, "No takes yet", "Record one, or bring files from your computer.", [
+        zrowui_fluidkit.button<Msg>(k.with_size(.Compact), zrowui_fluidkit.ButtonProps.new("Import files").with_variant(.Secondary).with_icon(.Upload), .Workspace(.ClearFilter)),
+    ])])
+    stack([
+        bare_section(k, "Recordings", "Search, move through the list with the arrow keys and bookmark what you want to keep.", move bench),
+        bare_section(k, "Parts", "", columns_of_two([sample(k, "Results", move results), sample(k, "Nothing here yet", move blank)])),
+    ])
+}
+
+pub fn board_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let w = s.workspace
+    let board = zrowui_fluidkit.board_view<Msg>(k, zrowui_fluidkit.BoardProps.new("workspace-board").with_touch(w.narrow), w.board, workspace_board).on_layout(.Workspace(.BoardPane))
+    let keys = zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(16.0f32).flex_wrap(.Wrap), [
+        key_hint(k, ["Space"], "Pick up, put down"), key_hint(k, ["←", "→"], "Change column"), key_hint(k, ["↑", "↓"], "Change place"), key_hint(k, ["Esc"], "Put back"),
+    ])
+    let hold = zrowui_fluidkit.BoardState.new([zrowui_fluidkit.BoardColumnData.new("rest", "At rest"), zrowui_fluidkit.BoardColumnData.new("held", "Picked up"), zrowui_fluidkit.BoardColumnData.new("none", "Empty")], [
+        zrowui_fluidkit.BoardCardData.new("state-0", "Label the tapes", "Yuna", 0u64).with_meta("Mar 20"), zrowui_fluidkit.BoardCardData.new("state-1", "Book the ferry", "Lou", 1u64).with_meta("Mar 21"),
+    ])
+    let ev = zrowui_ui.UiEvent.empty()
+    ev.from_keyboard = true
+    let _ = hold.update(.Press("state-1"), ev)
+    stack([
+        bare_section(k, "Spring release", "Drag a card, or pick it up from the keyboard.", zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(16.0f32).min_width(0.0f32), [move board, move keys])),
+        bare_section(k, "States", "", zrowui_fluidkit.board_view<Msg>(k, zrowui_fluidkit.BoardProps.new("workspace-states").with_empty_hint("Nothing here yet"), hold, board_still)),
+    ])
+}
+
+fn board_still(move _: zrowui_fluidkit.BoardMsg) -> Msg { .Workspace(.ClearFilter) }
+
+fn key_hint(k: zrowui_fluidkit.Kit, keys: Vec<str>, label: str) -> zrowui_ui.View<Msg> {
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(6.0f32).align_items(.Center), [zrowui_fluidkit.key_caps<Msg>(k, keys, false), zrowui_fluidkit.text<Msg>(k, label, .Caption, k.theme.muted_foreground)])
+}
+
+test "the recordings filter, move on and keep bookmarks" {
+    let s = WorkspaceState.new()
+    let ev = zrowui_ui.UiEvent.empty()
+    ev.value = "bergen"
+    update_workspace(mut s, .Filter, ev)
+    assert matching_takes(s.query).len() == 1u64
+    update_workspace(mut s, .ClearFilter, ev)
+    update_workspace(mut s, .Next, ev)
+    assert s.take == "bergen" && s.kept.contains("bergen")
+    update_workspace(mut s, .Keep, ev)
+    assert s.kept.is_empty()
+}
+
+test "a section can be asked for twice" {
+    let s = WorkspaceState.new()
+    go_to_section(mut s, 2u64)
+    let first = s.article_y
+    go_to_section(mut s, 2u64)
+    assert s.section == 2u64 && s.article_y != first
+}

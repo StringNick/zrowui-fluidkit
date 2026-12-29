@@ -1,0 +1,232 @@
+namespace zrowui_fluidkit
+
+/// Free text with suggestions. Unlike a combobox the text itself is the value, a suggestion only saves typing.
+@derive(Eq, Show)
+pub enum AutocompleteMsg {
+    Edit, Caret, Open, Next, Previous, Complete, Pick(str), Point(str), Clear, Close, Submit, Blur,
+}
+
+pub const AUTOCOMPLETE_SPINNER_MS: u64 = 150u64
+
+pub struct AutocompleteState {
+    pub value: str
+    pub open: bool
+    /// The lit suggestion. Empty while the field itself is active.
+    pub cursor: str
+    pub spinning: bool
+    at_end: bool
+    timer: KitTimer
+    blur: KitTimer
+    grip: u32
+    regrip: bool
+}
+
+pub fn AutocompleteState.new(value: str) -> AutocompleteState {
+    AutocompleteState { value: value.clone(), open: false, cursor: "", spinning: false, at_end: true, timer: KitTimer {}, blur: KitTimer {}, grip: 0u32, regrip: false }
+}
+
+pub struct AutocompleteProps {
+    pub id: str
+    pub label: str
+    pub options: Vec<str>
+    pub placeholder: str
+    pub limit: u32
+    pub width: f32
+    pub empty: str
+    pub icon: Option<IconName>
+    pub inline: bool
+    pub disabled: bool
+    pub invalid: bool
+}
+
+pub fn AutocompleteProps.new(id: str, label: str, options: Vec<str>) -> AutocompleteProps {
+    AutocompleteProps { id: id.clone(), label: label.clone(), options: options.clone(), placeholder: "", limit: 8u32, width: 280.0f32,
+        empty: "", icon: .None, inline: true, disabled: false, invalid: false }
+}
+pub fn AutocompleteProps.with_placeholder(move p: AutocompleteProps, hint: str) -> AutocompleteProps { p.placeholder = hint.clone(); p }
+pub fn AutocompleteProps.with_limit(move p: AutocompleteProps, n: u32) -> AutocompleteProps { p.limit = n; p }
+pub fn AutocompleteProps.with_width(move p: AutocompleteProps, width: f32) -> AutocompleteProps { p.width = width; p }
+/// Shown when nothing matches. Without it the list just closes.
+pub fn AutocompleteProps.with_empty(move p: AutocompleteProps, message: str) -> AutocompleteProps { p.empty = message.clone(); p }
+pub fn AutocompleteProps.with_icon(move p: AutocompleteProps, name: IconName) -> AutocompleteProps { p.icon = .Some(name); p }
+pub fn AutocompleteProps.with_inline(move p: AutocompleteProps, on: bool) -> AutocompleteProps { p.inline = on; p }
+pub fn AutocompleteProps.with_disabled(move p: AutocompleteProps, on: bool) -> AutocompleteProps { p.disabled = on; p }
+pub fn AutocompleteProps.with_invalid(move p: AutocompleteProps, on: bool) -> AutocompleteProps { p.invalid = on; p }
+
+/// Options that contain the text, those that start with it first, and how many did not fit.
+pub fn autocomplete_matches(options: Vec<str>, query: str, limit: u32) -> (Vec<str>, u32) {
+    let q = menu_lower(query.trim())
+    let first: Vec<str> = []
+    let rest: Vec<str> = []
+    for option in options {
+        let low = menu_lower(option)
+        if low.starts_with(q) { first.push(option.clone()) } else if low.contains(q) { rest.push(option.clone()) }
+    }
+    for option in rest { first.push(option.clone()) }
+    let total = first.len().to_u32()
+    if total > limit { first.truncate(limit.to_u64()) }
+    (move first, if total > limit { total - limit } else { 0u32 })
+}
+
+/// The part of the best suggestion that is still missing, empty if the text is not its beginning.
+pub fn autocomplete_rest(p: AutocompleteProps, s: AutocompleteState) -> str {
+    if !p.inline || !s.open || s.value.trim().is_empty() || !s.at_end { return "" }
+    let best = s.cursor.clone()
+    if best.is_empty() {
+        let (rows, _) = autocomplete_matches(p.options, s.value, 1u32)
+        if rows.is_empty() { return "" }
+        best = rows[0].clone()
+    }
+    if best.len() <= s.value.len() || !menu_lower(best).starts_with(menu_lower(s.value)) { return "" }
+    best[s.value.len()..best.len()].clone()
+}
+
+/// True when the value changed for good: a pick, a completion, Enter or the clear button.
+pub fn AutocompleteState.update(mut s: AutocompleteState, action: AutocompleteMsg, ev: zrowui_ui.UiEvent, p: AutocompleteProps) -> bool {
+    if action != .Blur { s.blur.stop() }
+    match action {
+        .Blur => { if s.open { s.blur.start(MENU_HOVER_CLOSE_MS) } }
+        .Edit => {
+            s.regrip = false
+            s.value = ev.value.clone()
+            s.at_end = ev.sel_end.to_u64() >= ev.value.len()
+            s.open = !s.value.is_empty()
+            s.cursor = ""
+        }
+        .Caret => { s.at_end = ev.sel_start == ev.sel_end && ev.sel_end.to_u64() >= s.value.len() }
+        .Open => { s.open = true; s.cursor = "" }
+        .Next | .Previous => {
+            let (rows, _) = autocomplete_matches(p.options, s.value, p.limit)
+            if !s.open { s.open = true }
+            // The field is one more stop, between the last row and the first.
+            let n = rows.len()
+            let at = n
+            for i in 0u64..n { if rows[i] == s.cursor { at = i } }
+            at = if action is .Next { (at + 1u64) % (n + 1u64) } else { (at + n) % (n + 1u64) }
+            s.cursor = if at == n { "" } else { rows[at].clone() }
+        }
+        .Point(row) => { s.cursor = row.clone() }
+        .Complete => {
+            let rest = autocomplete_rest(p, s)
+            if rest.is_empty() { return false }
+            // The suggestion knows the spelling, so its beginning replaces what was typed too.
+            let (rows, _) = autocomplete_matches(p.options, s.value, 1u32)
+            let full = if !s.cursor.is_empty() { s.cursor.clone() } else if !rows.is_empty() { rows[0].clone() } else { "${s.value}$rest" }
+            s.take(full)
+            s.grip += 1u32
+            s.regrip = true
+            return true
+        }
+        .Pick(row) => { s.take(row); s.grip += 1u32; s.regrip = true; return true }
+        .Clear => { s.take(""); s.grip += 1u32; s.regrip = true; return true }
+        .Submit => {
+            if s.open && !s.cursor.is_empty() { s.take(s.cursor.clone()) } else { s.open = false }
+            return true
+        }
+        .Close => { s.open = false; s.cursor = "" }
+    }
+    false
+}
+
+fn AutocompleteState.take(mut s: AutocompleteState, value: str) {
+    s.value = value.clone()
+    s.open = false
+    s.cursor = ""
+    s.at_end = true
+}
+
+/// While options are on their way. The spinner waits a moment, so a quick answer never flashes it.
+pub fn AutocompleteState.set_loading(mut s: AutocompleteState, on: bool) {
+    if !on { s.spinning = false; s.timer.stop() }
+    else if !s.spinning && !s.timer.is_running() { s.timer.start(AUTOCOMPLETE_SPINNER_MS) }
+}
+pub fn AutocompleteState.tick(mut s: AutocompleteState, now_ms: u64) -> bool {
+    let left = s.blur.tick(now_ms)
+    if left { s.open = false; s.cursor = "" }
+    let busy = s.timer.tick(now_ms)
+    if busy { s.spinning = true }
+    left || busy
+}
+pub fn AutocompleteState.wants_tick(s: AutocompleteState) -> bool { s.timer.is_running() || s.blur.is_running() }
+
+/// The matched letters are heavier and dark, the rest is muted until the row is lit.
+fn autocomplete_row(k: Kit, p: AutocompleteProps, s: AutocompleteState, row: str) -> zrowui_ui.View<AutocompleteMsg> {
+    let active = s.cursor == row
+    let q = menu_lower(s.value.trim())
+    let runs: Vec<zrowui_ui.TextRun> = []
+    let low = menu_lower(row)
+    if !q.is_empty() {
+        for i in 0u64..low.len() {
+            if i + q.len() <= low.len() && (low.byte(i) & 0xc0u8) != 0x80u8 && low[i..low.len()].starts_with(q) {
+                runs.push(zrowui_ui.TextRun.new(i.to_u32(), (i + q.len()).to_u32()).weight(600u32).color(k.theme.foreground))
+                break
+            }
+        }
+    }
+    let ink = if active { k.theme.foreground } else { k.theme.muted_foreground }
+    let cells: Vec<zrowui_ui.View<AutocompleteMsg>> = []
+    if active {
+        let id = "${p.id}-light"
+        cells.push(zrowui_ui.box_view<AutocompleteMsg>(overlay_inset().background_color(k.theme.hover).border_radius(k.popup_shape().bg).pointer_events(.None), [])
+            .with_key(id).with_layout_id_transition(id, spring(.Fast)).with_transition(spring(.Fast)).with_enter(zrowui_engine.EnterMotion.fade()))
+    }
+    cells.push(zrowui_ui.rich_text<AutocompleteMsg>(row, runs.view_of(), text_style(k, .Body, ink).no_wrap().ellipsis().min_width(0.0f32).flex_grow(1.0f32).flex_shrink(1.0f32)))
+    cells.push(icon<AutocompleteMsg>(.CornerDownLeft, half(14.0f32 * k.scale), k.theme.muted_foreground)
+        .merge_style(zrowui_ui.Style.new().opacity(if active { 1.0f32 } else { 0.0f32 })).with_transition(fade()))
+    zrowui_ui.row<AutocompleteMsg>(menu_row_style(k).cursor(.Pointer).press_bg(k.theme.active), move cells)
+        .with_key(row).with_test_id("${p.id}-row-$row").with_ax_role(zrowui_core_ax.ROLE_OPTION.to_u16()).with_ax_label(row)
+        .with_state(.Selected, active).keep_in_view(active).with_focusable(false).on_hover(.Point(row.clone())).on_click(.Pick(row.clone()))
+}
+
+pub fn autocomplete<Msg>(k: Kit, p: AutocompleteProps, s: AutocompleteState, emit: fn(move AutocompleteMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let (rows, more) = autocomplete_matches(p.options, s.value, p.limit)
+    let rest = autocomplete_rest(p, s)
+    let props = InputProps.new(p.id, s.value, p.label).with_placeholder(p.placeholder).with_disabled(p.disabled).with_invalid(p.invalid)
+    let left = if p.icon.is_some() { k.size.px + k.size.icon + k.size.gap } else { k.size.px }
+    let editor = input_editor<AutocompleteMsg>(k, props, .Edit).merge_style(zrowui_ui.Style.new().padding_tblr(0.0f32, 4.0f32, 0.0f32, left - 1.0f32))
+    let shown = s.open && (!rows.is_empty() || !p.empty.is_empty())
+    if !p.disabled {
+        editor = editor.on_selection_change(.Caret).on_key("ArrowDown", .Next).on_key("ArrowUp", .Previous).on_submit(.Submit)
+        if s.open { editor = editor.on_key("Escape", .Close).on_blur(.Blur) }
+        if !rest.is_empty() { editor = editor.on_key("ArrowRight", .Complete) }
+        if s.regrip { editor = editor.autofocus() }
+    }
+    let parts: Vec<zrowui_ui.View<AutocompleteMsg>> = [editor.with_state(.Expanded, shown).with_key("editor-${s.grip}")]
+    if p.icon is .Some(name) {
+        parts.push(input_icon<AutocompleteMsg>(k, name).merge_style(zrowui_ui.Style.new().position(.Absolute).left(k.size.px - 1.0f32)
+            .top((k.size.control - k.size.icon) / 2.0f32 - 1.0f32).pointer_events(.None)))
+    }
+    if !rest.is_empty() {
+        // The typed part is laid out as well, unseen, so the rest starts exactly where the caret stands.
+        let line = "${s.value}$rest"
+        let runs: Vec<zrowui_ui.TextRun> = [zrowui_ui.TextRun.new(0u32, s.value.len().to_u32()).color(zrowui_ui.transparent())]
+        let ghost = zrowui_ui.rich_text<AutocompleteMsg>(line, runs.view_of(), text_style(k, .Body, alpha_f(k.theme.muted_foreground, 0.7f32)).no_wrap())
+            .with_ax_label("").with_ax_role(0u16)
+        parts.push(zrowui_ui.row<AutocompleteMsg>(overlay_inset().right(k.size.px).align_items(.Center).padding_left(left - 1.0f32).clip(true).pointer_events(.None), [move ghost]).with_key("ghost"))
+        // Tab always moves the focus, so the next stop takes the rest and hands the focus back.
+        parts.push(kbd<AutocompleteMsg>(k, "Tab", .Filled).with_key("tab").with_focusable(true).on_focus(.Complete).with_ax_label("").with_ax_role(0u16))
+    }
+    if s.spinning {
+        let turn = zrowui_ui.Keyframes.new(1000u32).repeat(.Infinite).stop(zrowui_ui.KeyframeStop.at(0.0f32).rotate(0.0f32)).stop(zrowui_ui.KeyframeStop.at(1.0f32).rotate(360.0f32))
+        parts.push(icon<AutocompleteMsg>(.Loader, half(14.0f32 * k.scale), k.theme.muted_foreground).with_keyframes(move turn).with_key("busy"))
+    }
+    if !s.value.is_empty() && !p.disabled { parts.push(field_action<AutocompleteMsg>(k, "${p.id}-clear", "Clear ${p.label}", .X, false, .Clear).with_key("clear")) }
+    let frame = input_frame<AutocompleteMsg>(k, props, k.shape.input, move parts)
+        .merge_style(zrowui_ui.Style.new().height(k.size.control).padding_right((if k.size.variant is .Compact { 4.0f32 } else { 6.0f32 }) * k.scale).gap(4.0f32 * k.scale))
+    let kids: Vec<zrowui_ui.View<AutocompleteMsg>> = [move frame]
+    if shown {
+        let raised = popup_kit(k)
+        let list: Vec<zrowui_ui.View<AutocompleteMsg>> = [autocomplete_row(raised, p, s, row) for row in rows]
+        let note = if rows.is_empty() { p.empty.clone() } else if more > 0u32 { "$more more" } else { "" }
+        if !note.is_empty() {
+            list.push(text<AutocompleteMsg>(raised, note, .Caption, k.theme.muted_foreground).merge_style(zrowui_ui.Style.new().padding_xy(k.size.item_px, half(6.0f32 * k.scale)).flex_shrink(0.0f32))
+                .with_key("note").with_ax_role(zrowui_core_ax.ROLE_STATUS.to_u16()).with_ax_label(note))
+        }
+        let body = scroll_area<AutocompleteMsg>(raised, ScrollAreaProps {}, zrowui_ui.Style.new().padding(4.0f32).gap(2.0f32).max_height(300.0f32 * k.scale), move list)
+            .with_focusable(false).with_test_id("${p.id}-list").with_ax_label(p.label).with_ax_role(zrowui_core_ax.ROLE_LIST_BOX.to_u16())
+        kids.push(popup_sheet<AutocompleteMsg>(k, PopupProps.new("${p.id}-box", true).with_anchor_width(), move body))
+    }
+    let root = zrowui_ui.col<AutocompleteMsg>(zrowui_ui.Style.new().width(p.width * k.scale).max_width_pct(100.0f32).min_width(0.0f32), move kids)
+    if s.open { root = root.on_press_outside(.Close) }
+    root.map(emit)
+}

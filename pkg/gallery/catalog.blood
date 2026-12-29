@@ -1,0 +1,242 @@
+namespace fluid_gallery
+
+@derive(Copy, Eq, Show)
+pub enum Page {
+    Overview,
+    Hover,
+    Motion,
+    Reveal,
+    Typography,
+    Sizes,
+    Surfaces,
+    Icons,
+    Actions,
+    Cards,
+    Tabs,
+    Feedback,
+    Choices,
+    Sliders,
+    Fields,
+    Settings,
+    Select,
+    Calendar,
+    Colors,
+    Menus,
+    Dialogs,
+    Table,
+    Data,
+    Sidebar,
+    Workbench,
+    Board,
+    Chat,
+    Questions,
+    Code,
+}
+
+pub fn pages() -> Vec<Page> {
+    [.Overview, .Hover, .Motion, .Reveal, .Typography, .Sizes, .Surfaces, .Icons, .Actions, .Cards, .Tabs, .Feedback, .Choices, .Sliders, .Fields, .Settings, .Select, .Calendar, .Colors, .Menus, .Dialogs, .Table, .Data, .Sidebar, .Workbench, .Board, .Chat, .Questions, .Code]
+}
+
+pub fn Page.title(p: Page) -> str {
+    match p {
+        .Overview => "Overview"
+        .Hover => "Fluid hover"
+        .Motion => "Motion"
+        .Reveal => "Reveal & scroll"
+        .Typography => "Typography"
+        .Sizes => "Sizes & shapes"
+        .Surfaces => "Surfaces"
+        .Icons => "Icons"
+        .Actions => "Buttons & badges"
+        .Cards => "Cards & breadcrumbs"
+        .Tabs => "Tabs & accordion"
+        .Feedback => "Feedback"
+        .Choices => "Choice controls"
+        .Sliders => "Sliders"
+        .Fields => "Inputs & fields"
+        .Settings => "Settings"
+        .Select => "Select & combobox"
+        .Calendar => "Calendar"
+        .Colors => "Color picker"
+        .Menus => "Menus"
+        .Dialogs => "Dialogs"
+        .Table => "Tables"
+        .Data => "Data table"
+        .Sidebar => "Sidebar"
+        .Workbench => "Workbench"
+        .Board => "Board"
+        .Chat => "Chat"
+        .Questions => "Questions & steps"
+        .Code => "Code block"
+    }
+}
+
+pub fn Page.glyph(p: Page) -> zrowui_fluidkit.IconName {
+    match p {
+        .Overview => .LayoutGrid
+        .Hover => .Eye
+        .Motion => .Zap
+        .Reveal => .Sparkles
+        .Typography => .BookOpen
+        .Sizes => .Square
+        .Surfaces => .Layers
+        .Icons => .Star
+        .Actions => .Tag
+        .Cards => .LayoutGrid
+        .Tabs => .PanelRight
+        .Feedback => .Info
+        .Choices => .CircleCheck
+        .Sliders => .Sliders
+        .Fields => .Pencil
+        .Settings => .Settings
+        .Select => .ChevronsUpDown
+        .Calendar => .Calendar
+        .Colors => .Sun
+        .Menus => .Menu
+        .Dialogs => .MessageSquare
+        .Table => .Table
+        .Data => .ListOrdered
+        .Sidebar => .PanelLeft
+        .Workbench => .Folder
+        .Board => .Archive
+        .Chat => .Send
+        .Questions => .Lightbulb
+        .Code => .Code
+    }
+}
+
+pub fn Page.about(p: Page) -> str {
+    match p {
+        .Overview => "Interface components with a hover that glides, springs that settle, and nothing that jumps."
+        .Hover => "One highlight glides from item to item instead of blinking between them."
+        .Motion => "Three speeds cover every movement. The larger the thing that moves, the slower its spring."
+        .Reveal => "Content that arrives in order, holds its place while it loads, and fades at the edges."
+        .Typography => "Six roles in Inter, and weights that change without moving a letter."
+        .Sizes => "Two densities and three corner styles that hold across every component."
+        .Surfaces => "Eight levels of elevation, each a background paired with a shadow."
+        .Icons => "Lucide glyphs that thicken when chosen and swap in place."
+        .Actions => "Buttons, badges, chips and key caps for the things people do most."
+        .Cards => "Groups of related content, and the path that led to them."
+        .Tabs => "Switch between views, or open one section at a time."
+        .Feedback => "Messages that say what happened and offer a way back."
+        .Choices => "Checkboxes, radio buttons and switches with backgrounds that merge."
+        .Sliders => "Pick a value or a range by dragging, with steps and live readouts."
+        .Fields => "Text inputs with labels, hints, errors and actions in the field."
+        .Settings => "Rows of preferences with number fields and live previews."
+        .Select => "Choose from a list, or type to narrow it down."
+        .Calendar => "Pick a day in a month grid or from a popover."
+        .Colors => "Choose a color from swatches, channels or a hex value."
+        .Menus => "Dropdowns, context menus and a command menu with full keyboard paths."
+        .Dialogs => "Focused decisions above the page, with focus that returns where it came from."
+        .Table => "Rows and columns with sorting, selection and one gliding highlight."
+        .Data => "Filter, sort, edit and save views of a larger set."
+        .Sidebar => "Navigation for an application, from the workspace switcher to the account row."
+        .Workbench => "Panes, toolbars and status bars for tools people keep open all day."
+        .Board => "Cards that move between columns by hand or from the keyboard."
+        .Chat => "Messages, attachments and a composer with queued drafts."
+        .Questions => "Ask for a decision, and show the work while it happens."
+        .Code => "Code in a block that can be read, scrolled and copied."
+    }
+}
+
+pub fn Page.group(p: Page) -> str {
+    match p {
+        .Overview => "Overview"
+        .Hover => "Foundations"
+        .Motion => "Foundations"
+        .Reveal => "Foundations"
+        .Typography => "Foundations"
+        .Sizes => "Foundations"
+        .Surfaces => "Foundations"
+        .Icons => "Foundations"
+        .Actions => "Actions"
+        .Cards => "Actions"
+        .Tabs => "Actions"
+        .Feedback => "Actions"
+        .Choices => "Inputs"
+        .Sliders => "Inputs"
+        .Fields => "Inputs"
+        .Settings => "Inputs"
+        .Select => "Inputs"
+        .Calendar => "Inputs"
+        .Colors => "Inputs"
+        .Menus => "Overlays"
+        .Dialogs => "Overlays"
+        .Table => "Data"
+        .Data => "Data"
+        .Sidebar => "Workspace"
+        .Workbench => "Workspace"
+        .Board => "Workspace"
+        .Chat => "Conversation"
+        .Questions => "Conversation"
+        .Code => "Conversation"
+    }
+}
+
+pub fn Page.keywords(p: Page) -> str {
+    match p {
+        .Overview => "overview overview home showcase bento"
+        .Hover => "fluid hover foundations fluidlist fluidhoverhighlight selectionfills"
+        .Motion => "motion foundations spring tween enter exit"
+        .Reveal => "reveal & scroll foundations skeleton revealswap scrollarea scrollbars"
+        .Typography => "typography foundations text weightlabel notes inline callout"
+        .Sizes => "sizes & shapes foundations density zoom radius"
+        .Surfaces => "surfaces foundations elevated shadow theme colors"
+        .Icons => "icons foundations iconswap lucide"
+        .Actions => "buttons & badges actions button iconbutton badge kbd chip"
+        .Cards => "cards & breadcrumbs actions card breadcrumb divider"
+        .Tabs => "tabs & accordion actions segmented tabssubtle accordion"
+        .Feedback => "feedback actions banner toast tooltip tooltipgroup"
+        .Choices => "choice controls inputs checkbox checkboxgroup radiogroup switch"
+        .Sliders => "sliders inputs slider range"
+        .Fields => "inputs & fields inputs input inputgroup inputcopy inputpassword textarea field fieldset"
+        .Settings => "settings inputs settingsrow settingsgroup numberfield inputnumber"
+        .Select => "select & combobox inputs select combobox autocomplete"
+        .Calendar => "calendar inputs monthgrid datepicker time"
+        .Colors => "color picker inputs colorpicker swatch"
+        .Menus => "menus overlays menu dropdown dropdownsearch dropdownsub contextmenu commandmenu navigationmenu popover"
+        .Dialogs => "dialogs overlays dialog dialogsidebar popup mobiledrawer confirmation"
+        .Table => "tables data table"
+        .Data => "data table data datatable columns filters views sort"
+        .Sidebar => "sidebar workspace sidebarapp sidebarworkspaceheader sidebarsearchfield sidebaruserfooter sidebarinsettopbar sidebarmenugrid chrome"
+        .Workbench => "workbench workspace toolbar workbenchsidebar workbenchbody workbenchactionband paneheader resultrow"
+        .Board => "board workspace boardcolumn boardcard"
+        .Chat => "chat conversation chatmessage inputmessage messagescroller filethumbnail queuedstack"
+        .Questions => "questions & steps conversation askuserquestions carouseldots thinkingindicator thinkingsteps"
+        .Code => "code block conversation codeblock"
+    }
+}
+
+pub fn page_body(p: Page, k: zrowui_fluidkit.Kit, mut s: State) -> zrowui_ui.View<Msg> {
+    match p {
+        .Overview => overview_page(k, mut s)
+        .Hover => hover_page(k, mut s)
+        .Motion => motion_page(k, mut s)
+        .Reveal => reveal_page(k, mut s)
+        .Typography => typography_page(k, mut s)
+        .Sizes => sizes_page(k, mut s)
+        .Surfaces => surfaces_page(k, mut s)
+        .Icons => icons_page(k, mut s)
+        .Actions => actions_page(k, s)
+        .Cards => cards_page(k, s)
+        .Tabs => tabs_page(k, s)
+        .Feedback => feedback_page(k, s)
+        .Choices => choices_page(k, s)
+        .Sliders => sliders_page(k, s)
+        .Fields => fields_page(k, s)
+        .Settings => settings_page(k, s)
+        .Select => select_page(k, s)
+        .Calendar => calendar_page(k, s)
+        .Colors => colors_page(k, s)
+        .Menus => menus_page(k, s)
+        .Dialogs => dialogs_page(k, s)
+        .Table => table_page(k, s)
+        .Data => data_page(k, mut s)
+        .Sidebar => sidebar_page(k, s)
+        .Workbench => workbench_page(k, s)
+        .Board => board_page(k, s)
+        .Chat => chat_page(k, s)
+        .Questions => questions_page(k, s)
+        .Code => code_page(k, s)
+    }
+}

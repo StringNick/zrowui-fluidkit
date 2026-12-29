@@ -1,0 +1,93 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum FluidAxis { X, Y, XY }
+
+@derive(Copy, Eq, Show)
+pub enum GapClick { Nearest, Exact, Within(f32) }
+
+/// Layout coordinates relative to the list. A zero-sized slot has not reported yet.
+@derive(Copy, Eq, Show, Default)
+pub struct ItemRect {
+    pub x: f32 = 0.0f32
+    pub y: f32 = 0.0f32
+    pub width: f32 = 0.0f32
+    pub height: f32 = 0.0f32
+    pub disabled: bool = false
+}
+
+fn ItemRect.enabled(r: ItemRect) -> bool {
+    !r.disabled && r.width > 0.0f32 && r.height > 0.0f32
+}
+
+fn ItemRect.contains(r: ItemRect, x: f32, y: f32) -> bool {
+    x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height
+}
+
+pub fn distance_to_rect(r: ItemRect, x: f32, y: f32) -> f32 {
+    let dx = x - std.f32.clamp(x, r.x, r.x + r.width)
+    let dy = y - std.f32.clamp(y, r.y, r.y + r.height)
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+pub fn pick_containing(rects: [ItemRect], x: f32, y: f32) -> Option<u32> {
+    let i = rects.len()
+    while i > 0u64 {
+        i -= 1u64
+        if rects[i].enabled() && rects[i].contains(x, y) { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// Containment wins over proximity. The last box wins overlaps, the first wins centre ties.
+pub fn pick_nearest(axis: FluidAxis, rects: [ItemRect], x: f32, y: f32) -> Option<u32> {
+    let hit: Option<u32> = .None
+    let closest: Option<u32> = .None
+    let best = 0.0f32
+    for i in 0u64..rects.len() {
+        let r = rects[i]
+        if !r.enabled() { continue }
+        let inside_x = axis == .Y || (x >= r.x && x <= r.x + r.width)
+        let inside_y = axis == .X || (y >= r.y && y <= r.y + r.height)
+        if inside_x && inside_y { hit = .Some(i.to_u32()) }
+        let dx = if axis == .Y { 0.0f32 } else { x - r.x - r.width * 0.5f32 }
+        let dy = if axis == .X { 0.0f32 } else { y - r.y - r.height * 0.5f32 }
+        let d = dx * dx + dy * dy
+        if closest.is_none() || d < best {
+            closest = .Some(i.to_u32())
+            best = d
+        }
+    }
+    if hit.is_some() { hit } else { closest }
+}
+
+fn hover_exact(rects: [ItemRect], x: f32, y: f32, current: Option<u32>) -> Option<u32> {
+    let hit = pick_containing(rects, x, y)
+    if hit.is_some() { return hit }
+    // Hold only across a seam. A point near an isolated outer edge is empty.
+    if current is .Some(i) {
+        let n = i.to_u64()
+        if n < rects.len() && rects[n].enabled() && distance_to_rect(rects[n], x, y) <= 4.0f32 {
+            for j in 0u64..rects.len() {
+                if j != n && rects[j].enabled() && distance_to_rect(rects[j], x, y) <= 4.0f32 { return current }
+            }
+        }
+    }
+    .None
+}
+
+fn hover_press(rects: [ItemRect], lit: Option<u32>, gap: GapClick, x: f32, y: f32) -> Option<u32> {
+    if lit is .Some(i) {
+        let r = rects[i.to_u64()]
+        if r.contains(x, y) { return lit }
+        for j in 0u64..rects.len() {
+            if rects[j].disabled && rects[j].contains(x, y) { return .None }
+        }
+        match gap {
+            .Nearest => return lit,
+            .Within(d) => { if distance_to_rect(r, x, y) <= d { return lit } }
+            .Exact => {}
+        }
+    }
+    .None
+}

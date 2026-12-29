@@ -1,0 +1,561 @@
+namespace fluid_gallery
+
+pub struct DemoMessage {
+    pub id: str
+    pub from: zrowui_fluidkit.ChatRole
+    pub body: str
+    pub time: str
+    pub files: Vec<zrowui_fluidkit.ChatMessageFile>
+    pub arrival: Option<zrowui_fluidkit.QueueArrival>
+}
+
+/// The answer that is being written: it thinks first, then the words come.
+pub struct DemoReply {
+    pub text: str
+    pub elapsed_ms: u64
+}
+
+pub struct ChatState {
+    pub draft: str
+    pub files: Vec<zrowui_fluidkit.ChatMessageFile>
+    pub messages: Vec<DemoMessage>
+    pub queued: zrowui_fluidkit.MessageQueue
+    pub reply: Option<DemoReply>
+    pub scroll: zrowui_fluidkit.MessageScroll
+    /// No hover to wait for: the pane is as narrow as a phone.
+    pub narrow: bool
+    pub next_seq: u64
+    pub copied_msg: Option<u64>
+    pub copied_code: Option<u64>
+    pub copied: str
+    pub status: str
+    pub flow: zrowui_fluidkit.AskFlow
+    pub steps_ms: u64
+    pub steps_open: bool
+    pub step_lines: bool
+    pub past_open: bool
+    pub code_open: bool
+    last_ms: u64
+    steps_last_ms: u64
+}
+
+pub enum ChatMsg {
+    Draft, Send, Stop, Attach, Unattach(u64), Reset,
+    Queue(zrowui_fluidkit.MessageQueueMsg),
+    Scroll(zrowui_fluidkit.MessageScrollMsg),
+    Pane,
+    CopyMessage(u64), Copy, CopyCode(u64),
+    Ask(zrowui_fluidkit.AskMsg),
+    Steps, StepLines, PastSteps, RunSteps, CodeOpen,
+    Still,
+}
+
+const THINK_MS: u64 = 1800u64
+const WORD_MS: u64 = 55u64
+const STEP_ENDS: [u64; 4] = [1900u64, 4600u64, 7800u64, 9400u64]
+
+fn demo_file(name: str) -> zrowui_fluidkit.ChatMessageFile {
+    match name {
+        "pier.jpg" => zrowui_fluidkit.ChatMessageFile.new(name, name, "image/jpeg").with_size_label("1.8 MB")
+            .with_cover(zrowui_ui.hex(0xf2b58au32), zrowui_ui.hex(0x3f5c7au32)),
+        "dock.jpg" => zrowui_fluidkit.ChatMessageFile.new(name, name, "image/jpeg").with_size_label("2.1 MB")
+            .with_cover(zrowui_ui.hex(0xa9c7d8u32), zrowui_ui.hex(0x32544fu32)),
+        "route.pdf" => zrowui_fluidkit.ChatMessageFile.new(name, name, "application/pdf").with_size_label("420 KB"),
+        _ => zrowui_fluidkit.ChatMessageFile.new(name, name, "application/octet-stream").with_size_label("96 KB"),
+    }
+}
+
+fn demo_message(id: str, from: zrowui_fluidkit.ChatRole, body: str, time: str, names: Vec<str>) -> DemoMessage {
+    DemoMessage { id: id.clone(), from: from, body: body.clone(), time: time.clone(), files: [demo_file(n) for n in names], arrival: .None }
+}
+
+fn demo_time(seq: u64) -> str {
+    let total = 42u64 + seq
+    let min = total % 60u64
+    "${9u64 + total / 60u64}:${if min < 10u64 { "0" } else { "" }}$min"
+}
+
+/// The answer to the first message, the second and so on.
+fn demo_answer(turn: u64) -> str {
+    match turn % 3u64 {
+        0u64 => "The first boat leaves at 06:40, about ten minutes after sunrise. The dock is quiet until then, so aim to be recording by 06:15.\n\nBring the short windshield. The forecast has gusts from the west until eight.",
+        1u64 => "Got it. I moved the harbour to the top of the schedule and left an hour between the two takes, so you can change batteries on the way.",
+        _ => "That helps. Put the second microphone under the footbridge, low and out of the wind, and keep the pair on the pier.",
+    }
+}
+
+pub fn ChatState.new() -> ChatState {
+    ChatState {
+        draft: "",
+        files: [],
+        messages: [
+            demo_message("m-0", .Assistant, "Here is the route for Friday, with a photo of the pier.", "9:41", ["route.pdf", "pier.jpg"]),
+            demo_message("m-1", .User, "When does the first ferry leave? I want the dock before the engines start.", "9:42", []),
+        ],
+        queued: zrowui_fluidkit.MessageQueue.new([
+            zrowui_fluidkit.QueuedMessage.new("q-0", "The schedule").with_files([demo_file("schedule.csv")]),
+            zrowui_fluidkit.QueuedMessage.new("q-1", "I’ll bring cables"),
+        ]),
+        reply: .Some(DemoReply { text: demo_answer(0u64), elapsed_ms: THINK_MS + WORD_MS * 22u64 }),
+        scroll: zrowui_fluidkit.MessageScroll.new(),
+        narrow: false,
+        next_seq: 1u64,
+        copied_msg: .None,
+        copied_code: .None,
+        copied: "",
+        status: "",
+        flow: zrowui_fluidkit.AskFlow.new(demo_questions().len()),
+        steps_ms: 5600u64,
+        steps_open: true,
+        step_lines: true,
+        past_open: false,
+        code_open: false,
+        last_ms: 0u64,
+        steps_last_ms: 0u64,
+    }
+}
+
+fn DemoReply.shown(r: DemoReply) -> str {
+    if r.elapsed_ms < THINK_MS { return "" }
+    let words = (r.elapsed_ms - THINK_MS) / WORD_MS
+    let n = 0u64
+    for i in 0u64..r.text.len() {
+        if r.text.byte(i) != 32u8 { continue }
+        n += 1u64
+        if n > words { return r.text[0u64..i].clone() }
+    }
+    r.text.clone()
+}
+
+fn DemoReply.finished(r: DemoReply) -> bool { r.shown().len() == r.text.len() }
+
+fn say(mut s: ChatState, body: str, move files: Vec<zrowui_fluidkit.ChatMessageFile>, arrival: Option<zrowui_fluidkit.QueueArrival>) {
+    let seq = s.next_seq
+    s.next_seq += 1u64
+    for i in 0u64..s.messages.len() { s.messages[i].arrival = .None }
+    s.messages.push(DemoMessage { id: "m-user-$seq", from: .User, body: body.clone(), time: demo_time(seq), files: move files, arrival: arrival })
+    let turn = 0u64
+    for m in s.messages { if m.from == .User { turn += 1u64 } }
+    s.reply = .Some(DemoReply { text: demo_answer(turn - 1u64), elapsed_ms: 0u64 })
+    s.copied_msg = .None
+    // Whoever writes wants to see it.
+    s.scroll.update(.ToEnd, zrowui_ui.UiEvent.empty())
+}
+
+/// What there is of the reply becomes a message.
+fn close_reply(mut s: ChatState) {
+    let .Some(r) = s.reply.clone() else { return }
+    s.reply = .None
+    let text = r.shown()
+    if text.is_empty() { return }
+    let seq = s.next_seq
+    s.next_seq += 1u64
+    s.messages.push(DemoMessage { id: "m-reply-$seq", from: .Assistant, body: text, time: "", files: [], arrival: .None })
+}
+
+fn send_queued(mut s: ChatState, move m: zrowui_fluidkit.QueuedMessage) {
+    close_reply(mut s)
+    say(mut s, m.body, m.files.clone(), .Some(zrowui_fluidkit.QueueArrival.new(0.0f32, 40.0f32, 320.0f32, 44.0f32, 8.0f32)))
+}
+
+fn send_draft(mut s: ChatState) {
+    let body = s.draft.trim()
+    if body.is_empty() && s.files.is_empty() { return }
+    let files = s.files.clone()
+    s.draft = ""
+    s.files = []
+    if s.reply.is_some() {
+        let seq = s.next_seq
+        s.next_seq += 1u64
+        s.queued.items.push(zrowui_fluidkit.QueuedMessage.new("q-user-$seq", body).with_files(move files))
+        return
+    }
+    say(mut s, body, move files, .None)
+}
+
+pub fn update_chat(mut s: ChatState, move msg: ChatMsg, ev: zrowui_ui.UiEvent) {
+    match move msg {
+        .Draft => s.draft = ev.value.clone()
+        .Send => send_draft(mut s)
+        .Stop => close_reply(mut s)
+        .Attach => {
+            for name in ["dock.jpg", "levels.csv", "route.pdf"] {
+                if s.files.filter({ f => f.name == name }).is_empty() { s.files.push(demo_file(name)); break }
+            }
+        }
+        .Unattach(at) => s.files = [s.files[i].clone() for i in 0u64..s.files.len() if i != at]
+        .Reset => {
+            let narrow = s.narrow
+            s = ChatState.new()
+            s.narrow = narrow
+        }
+        .Queue(m) => match s.queued.update(move m, ev) {
+            .Some(.Send(q)) => send_queued(mut s, q.clone()),
+            .Some(.Edit(q)) => { s.draft = q.body.clone(); s.files = q.files.clone() },
+            .None => {},
+        }
+        .Scroll(m) => s.scroll.update(m, ev)
+        .Pane => s.narrow = ev.box_w < 520.0f32
+        .CopyMessage(_) => s.copied_msg = .None
+        .Copy => s.copied = ""
+        .CopyCode(_) => s.copied_code = .None
+        .Ask(m) => s.flow.update(demo_questions(), m, ev)
+        .Steps => s.steps_open = !s.steps_open
+        .StepLines => s.step_lines = !s.step_lines
+        .PastSteps => s.past_open = !s.past_open
+        .RunSteps => { s.steps_ms = 0u64; s.steps_open = true }
+        .CodeOpen => s.code_open = !s.code_open
+        .Still => {}
+    }
+}
+
+/// Moves the reply on. When it is done the next queued message goes. True when there is something new to draw.
+pub fn chat_tick(mut s: ChatState, now_ms: u64) -> bool {
+    // A pause of the clock, or a hidden page, does not swallow the reply.
+    let step = if s.last_ms == 0u64 || now_ms <= s.last_ms { 0u64 } else { std.num.min(200u64, now_ms - s.last_ms) }
+    s.last_ms = now_ms
+    let .Some(r) = s.reply.clone() else {
+        if s.queued.items.is_empty() { return false }
+        if s.queued.take_next() is .Some(m) { send_queued(mut s, move m) }
+        return true
+    }
+    r.elapsed_ms += step
+    let done = r.finished()
+    s.reply = .Some(move r)
+    if done { close_reply(mut s) }
+    step > 0u64
+}
+pub fn chat_wants_tick(s: ChatState) -> bool { s.reply.is_some() || !s.queued.items.is_empty() }
+
+/// The running steps of the Questions page.
+pub fn steps_tick(mut s: ChatState, now_ms: u64) -> bool {
+    let step = if s.steps_last_ms == 0u64 || now_ms <= s.steps_last_ms { 0u64 } else { std.num.min(200u64, now_ms - s.steps_last_ms) }
+    s.steps_last_ms = now_ms
+    let before = s.steps_ms / 100u64
+    s.steps_ms = std.num.min(STEP_ENDS[3u64], s.steps_ms + step)
+    s.steps_ms / 100u64 != before
+}
+pub fn steps_wants_tick(s: ChatState) -> bool { s.steps_ms < STEP_ENDS[3u64] }
+
+/// The text a message asks the host to put on the clipboard. The host answers with `chat_copied`, and with `chat_copy_seen` 2 s later.
+pub fn chat_copy_text(s: ChatState, msg: ChatMsg) -> Option<str> {
+    match msg {
+        .Copy => .Some(chat_source()),
+        .CopyCode(i) => .Some(code_sample(i)),
+        .CopyMessage(i) => if i < s.messages.len() { .Some(s.messages[i].body.clone()) } else { .None },
+        _ => .None,
+    }
+}
+pub fn chat_copied(mut s: ChatState, msg: ChatMsg, ok: bool) {
+    match msg {
+        .Copy => s.copied = if ok { "Copied" } else { "Copy failed" },
+        .CopyCode(i) => if ok { s.copied_code = .Some(i) },
+        .CopyMessage(i) => if ok { s.copied_msg = .Some(i) } else { s.status = "Copy failed" },
+        _ => {},
+    }
+}
+pub fn chat_copy_seen(mut s: ChatState) { s.copied = ""; s.copied_msg = .None; s.copied_code = .None; s.status = "" }
+
+fn chat_queue_msg(move m: zrowui_fluidkit.MessageQueueMsg) -> Msg { .Chat(.Queue(move m)) }
+fn chat_scroll_msg(m: zrowui_fluidkit.MessageScrollMsg) -> Msg { .Chat(.Scroll(m)) }
+fn chat_unattach(i: u64) -> Msg { .Chat(.Unattach(i)) }
+fn chat_ask(move m: zrowui_fluidkit.AskMsg) -> Msg { .Chat(.Ask(m)) }
+fn chat_step_lines(_: u64) -> Msg { .Chat(.StepLines) }
+fn chat_still(_: u64) -> Msg { .Chat(.Still) }
+fn chat_still_queue(move _: zrowui_fluidkit.MessageQueueMsg) -> Msg { .Chat(.Still) }
+
+fn demo_panel(k: zrowui_fluidkit.Kit, move kids: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().width_pct(100.0f32).min_width(0.0f32).flex_shrink(0.0f32).border_radius(k.shape.container)
+        .border(1.0f32, k.theme.border).background_color(k.surface()).clip(true), move kids)
+}
+
+/// A caption over one state of a component.
+fn sample(k: zrowui_fluidkit.Kit, label: str, move v: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(8.0f32).min_width(0.0f32).flex_shrink(0.0f32), [
+        zrowui_fluidkit.text<Msg>(k, label, .Caption, k.theme.muted_foreground), move v,
+    ])
+}
+
+fn columns_of_two(move kids: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    let cells: Vec<zrowui_ui.View<Msg>> = []
+    for v in move kids { cells.push(v.merge_style(zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(300.0f32).min_width(0.0f32))) }
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(24.0f32).flex_wrap(.Wrap).align_items(.Start).min_width(0.0f32), move cells)
+}
+
+fn attach_button(k: zrowui_fluidkit.Kit, id: str) -> zrowui_ui.View<Msg> {
+    zrowui_fluidkit.icon_button<Msg>(k, "Attach a file", .Plus, .Default, if id.is_empty() { .Chat(.Still) } else { .Chat(.Attach) }).with_test_id(if id.is_empty() { "chat-sample-attach" } else { id.clone() })
+}
+
+pub fn chat_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let c = s.chat
+    let items: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..c.messages.len() {
+        let m = c.messages[i]
+        let props = zrowui_fluidkit.ChatMessageProps.new(m.from, m.body).with_time(m.time).with_files(m.files.clone()).with_test_id("chat-msg-$i")
+            .with_copy_status(if c.copied_msg == .Some(i) { .Copied } else { .Idle }).with_actions_shown(c.narrow)
+        if m.arrival is .Some(a) { props = props.with_arrival(a) }
+        items.push(zrowui_fluidkit.chat_message<Msg>(k, props, .Some(.Chat(.CopyMessage(i)))).with_key(m.id))
+    }
+    if c.reply is .Some(r) {
+        let text = r.shown()
+        if !text.is_empty() {
+            items.push(zrowui_fluidkit.chat_message<Msg>(k, zrowui_fluidkit.ChatMessageProps.new(.Assistant, text).with_test_id("chat-reply"), .None).with_key("m-reply-${c.next_seq}"))
+        }
+        items.push(zrowui_fluidkit.thinking<Msg>(k, zrowui_fluidkit.thinking_words(), r.elapsed_ms).with_key("thinking"))
+    }
+    let side = if c.narrow { 8.0f32 } else { 16.0f32 }
+    let foot: Vec<zrowui_ui.View<Msg>> = []
+    if !c.queued.items.is_empty() {
+        foot.push(zrowui_fluidkit.message_queue<Msg>(k, "chat-queue", c.queued, c.narrow, chat_queue_msg).with_key("queue"))
+    }
+    let field = zrowui_fluidkit.ComposerProps.new("chat-composer", c.draft).with_files(c.files.clone()).with_streaming(c.reply.is_some()).with_touch(c.narrow)
+    foot.push(zrowui_fluidkit.message_input<Msg>(k, field, .Chat(.Draft), .Chat(.Send), .Chat(.Stop), .Some(chat_unattach), [attach_button(k, "chat-attach")], [])
+        .with_key("composer"))
+    let head = zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(k.size.gap).padding_xy(side + 4.0f32, 8.0f32).border_bottom(1.0f32, k.theme.border).flex_shrink(0.0f32), [
+        zrowui_fluidkit.text<Msg>(k, "Harbour at dawn", .Subtitle, k.theme.foreground), zrowui_ui.spacer<Msg>(1.0f32),
+        zrowui_fluidkit.icon_button<Msg>(k.with_size(.Compact), "Start over", .RotateCcw, .Default, .Chat(.Reset)).with_test_id("chat-reset"),
+    ])
+    let live = demo_panel(k, [
+        move head,
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().padding_xy(side, 0.0f32).min_width(0.0f32).min_height(0.0f32).flex_grow(1.0f32).flex_basis(0.0f32), [
+            zrowui_fluidkit.conversation<Msg>(k, "chat-scroller", c.scroll, move items, chat_scroll_msg).merge_style(zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(0.0f32)),
+        ]),
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(8.0f32).padding_tblr(4.0f32, side, side, side).flex_shrink(0.0f32), move foot),
+    ]).merge_style(zrowui_ui.Style.new().height(k.scale * 540.0f32)).on_layout(.Chat(.Pane)).with_test_id("chat-pane")
+
+    let shots = zrowui_fluidkit.ChatMessageProps.new(.User, "Two from this morning.").with_time("9:44").with_files([demo_file("pier.jpg"), demo_file("dock.jpg")])
+        .with_test_id("chat-sample-files").with_actions_shown(true)
+    let copied = zrowui_fluidkit.ChatMessageProps.new(.Assistant, "The gusts drop after eight.\nUntil then stay behind the ticket office.").with_test_id("chat-sample-copied").with_copy_status(.Copied)
+    let long = zrowui_fluidkit.ChatMessageProps.new(.User, "Can you check whether the footbridge is open that early, and how far it is from the pier with the heavy bag?").with_time("9:45")
+        .with_test_id("chat-sample-long").with_actions_shown(true)
+    let messages = zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(12.0f32).min_width(0.0f32), [
+        zrowui_fluidkit.chat_message<Msg>(k, shots, .Some(.Chat(.Still))),
+        zrowui_fluidkit.chat_message<Msg>(k, copied, .Some(.Chat(.Still))),
+        zrowui_fluidkit.chat_message<Msg>(k, long, .Some(.Chat(.Still))),
+        zrowui_fluidkit.thinking<Msg>(k, ["Checking the tide"], 700u64),
+    ])
+    let still = still_field(k, zrowui_fluidkit.ComposerProps.new("chat-sample-empty", "").with_placeholder("Ask about the route"))
+    let filled = still_field(k, zrowui_fluidkit.ComposerProps.new("chat-sample-filled", "Use these for the cover.\nThe second one has more sky.")
+        .with_files([demo_file("pier.jpg"), demo_file("dock.jpg"), demo_file("levels.csv")]).with_touch(true))
+    let stop = still_field(k, zrowui_fluidkit.ComposerProps.new("chat-sample-stop", "").with_streaming(true))
+    let drop = still_field(k, zrowui_fluidkit.ComposerProps.new("chat-sample-drop", "").with_placeholder("Drop files to attach").with_drop_active(true))
+    let off = still_field(k, zrowui_fluidkit.ComposerProps.new("chat-sample-off", "").with_placeholder("You left this conversation").with_disabled(true))
+    let tiles = zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(12.0f32).align_items(.End).flex_wrap(.Wrap), [
+        demo_tile(k, "dock.jpg", 80.0f32, false), demo_tile(k, "route.pdf", 80.0f32, false), demo_tile(k, "schedule.csv", 64.0f32, false),
+        demo_tile(k, "pier.jpg", 64.0f32, false), demo_tile(k, "voice.wav", 64.0f32, true), demo_tile(k, "route.pdf", 28.0f32, false), demo_tile(k, "dock.jpg", 28.0f32, false),
+    ])
+    let open = zrowui_fluidkit.MessageQueue.new([
+        zrowui_fluidkit.QueuedMessage.new("s-0", "Spare batteries"), zrowui_fluidkit.QueuedMessage.new("s-1", "").with_files([demo_file("dock.jpg"), demo_file("pier.jpg"), demo_file("route.pdf")]),
+        zrowui_fluidkit.QueuedMessage.new("s-2", "Send Lou the list"),
+    ])
+    let folded = open.clone()
+    open.pinned = true
+    stack([
+        bare_section(k, "Conversation", "Write while the answer is still coming and your message waits in the queue.", move live),
+        section(k, "Messages", "Time and actions show on hover and keyboard focus, and always on touch.", move messages),
+        bare_section(k, "Message field", "Text, files and the send button share one surface.", columns_of_two([
+            sample(k, "Empty", move still), sample(k, "With files", move filled), sample(k, "While a reply runs", move stop),
+            sample(k, "Files over the field", move drop), sample(k, "Disabled", move off),
+        ])),
+        section(k, "Queue", "Point at the pile to open it. Drag a card, or use Alt with the arrow keys, to change the order.", columns_of_two([
+            sample(k, "Folded", zrowui_fluidkit.message_queue<Msg>(k, "chat-sample-folded", folded, false, chat_still_queue)),
+            sample(k, "Open", zrowui_fluidkit.message_queue<Msg>(k, "chat-sample-open", open, true, chat_still_queue)),
+        ])),
+        section(k, "Files", "Pictures fill the tile. Other files show their kind.", move tiles),
+    ])
+}
+
+fn still_field(k: zrowui_fluidkit.Kit, p: zrowui_fluidkit.ComposerProps) -> zrowui_ui.View<Msg> {
+    zrowui_fluidkit.message_input<Msg>(k, p, .Chat(.Still), .Chat(.Still), .Chat(.Still), .Some(chat_still), [attach_button(k, "")], [])
+}
+
+fn demo_tile(k: zrowui_fluidkit.Kit, name: str, size: f32, loading: bool) -> zrowui_ui.View<Msg> {
+    zrowui_fluidkit.file_thumbnail<Msg>(k, zrowui_fluidkit.FileThumbnailProps.new(demo_file(name)).with_size(size).with_loading(loading), .None)
+}
+
+fn ask_option(label: str) -> zrowui_fluidkit.AskOption { zrowui_fluidkit.AskOption.new(label) }
+
+fn demo_questions() -> Vec<zrowui_fluidkit.AskQuestion> {
+    [
+        zrowui_fluidkit.AskQuestion.new("place", "Where should the first recording be?", [
+            ask_option("Harbour").with_description("Quiet until the first ferry at 06:40"),
+            ask_option("Old town").with_description("Bells every quarter of an hour"),
+            ask_option("Botanical garden").with_description("Opens at eight, best after rain"),
+        ]).with_other(true),
+        zrowui_fluidkit.AskQuestion.new("kit", "What are you bringing?", [
+            ask_option("Stereo pair"), ask_option("Contact microphone"), ask_option("Hydrophone"), ask_option("Short windshield"),
+        ]).with_multiple(true),
+        zrowui_fluidkit.AskQuestion.new("length", "How long is each take?", [ask_option("Five minutes"), ask_option("Fifteen minutes"), ask_option("Until the battery runs out")]),
+        zrowui_fluidkit.AskQuestion.new("note", "Anything the others should know?", []),
+    ]
+}
+
+fn demo_steps(ms: u64, lines_open: bool) -> Vec<zrowui_fluidkit.ThinkingStep> {
+    let names: Vec<str> = ["Read the tide table", "Compare three harbours", "Check the ferry times", "Write the plan"]
+    let icons = [zrowui_fluidkit.IconName.FileText, zrowui_fluidkit.IconName.Search, zrowui_fluidkit.IconName.Clock, zrowui_fluidkit.IconName.Pencil]
+    let out: Vec<zrowui_fluidkit.ThinkingStep> = []
+    let from = 0u64
+    for i in 0u64..names.len() {
+        let end = STEP_ENDS[i]
+        let status: zrowui_fluidkit.StepStatus = if ms >= end { .Done } else if ms >= from { .Running } else { .Pending }
+        let step = zrowui_fluidkit.ThinkingStep.new("s$i", names[i], status).with_icon(icons[i])
+        if status != .Pending { step = step.with_meta(zrowui_fluidkit.elapsed_label(std.num.min(ms, end) - from)) }
+        if i == 0u64 && status == .Done { step = step.with_detail("High water at 05:52, so the lower steps are dry by seven.") }
+        if i == 1u64 && status != .Pending {
+            step = step.with_sources(["harbour.no", "tides.example", "Field notes"]).with_lines(["Oslo: closest, but the fountain runs all night", "Bergen: rain on tin roofs, busy from six", "Tromsø: wind on the bridge cables"], lines_open)
+        }
+        out.push(move step)
+        from = end
+    }
+    out
+}
+
+pub fn questions_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let c = s.chat
+    let questions = demo_questions()
+    let live = if c.flow.done { zrowui_fluidkit.ask_summary<Msg>(k, "ask", questions, c.flow, .Chat(.Ask(.Restart))) }
+        else { zrowui_fluidkit.ask_questions<Msg>(k, "ask", questions, c.flow, chat_ask) }
+    let done = c.steps_ms >= STEP_ENDS[3u64]
+    let running = zrowui_fluidkit.thinking_trace<Msg>(k,
+        zrowui_fluidkit.ThinkingStepsProps.new("steps", if done { "Planned the morning" } else { "Planning the morning" }, c.steps_open).with_meta(zrowui_fluidkit.elapsed_label(c.steps_ms)),
+        demo_steps(c.steps_ms, c.step_lines), .Chat(.Steps), chat_step_lines)
+    let again = zrowui_fluidkit.button<Msg>(k.with_size(.Compact), zrowui_fluidkit.ButtonProps.new("Run again").with_variant(.Tertiary).with_icon(.RotateCcw).with_disabled(!done), .Chat(.RunSteps)).with_test_id("steps-run")
+    let failed = zrowui_fluidkit.thinking_trace<Msg>(k, zrowui_fluidkit.ThinkingStepsProps.new("steps-failed", "Stopped at the second step", true).with_meta("6.1s"), [
+        zrowui_fluidkit.ThinkingStep.new("a", "Open the shared folder", .Done).with_meta("1.4s"),
+        zrowui_fluidkit.ThinkingStep.new("b", "Download the weather chart", .Failed).with_meta("4.7s").with_detail("The server did not answer. Try again in a minute."),
+        zrowui_fluidkit.ThinkingStep.new("c", "Mark dry hours", .Pending),
+    ], .Chat(.Still), chat_still)
+    let past = zrowui_fluidkit.thinking_trace<Msg>(k, zrowui_fluidkit.ThinkingStepsProps.new("steps-past", "Planned the evening", c.past_open).with_meta("12s"), [
+        zrowui_fluidkit.ThinkingStep.new("a", "Read yesterday’s notes", .Done).with_meta("2.0s"),
+        zrowui_fluidkit.ThinkingStep.new("b", "Find a quiet courtyard", .Done).with_meta("10s"),
+    ], .Chat(.PastSteps), chat_still)
+    let short = zrowui_fluidkit.ask_user_questions<Msg>(k, "Keep the raw files?", ["Yes, for a month", "Only the best takes", "No"], .Some(1u64), chat_still)
+    stack([
+        bare_section(k, "Questions", "Press a number to answer, the left and right arrows to move between questions.", move live),
+        section(k, "Steps", "", columns_of_two([
+            sample(k, "Running", zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(8.0f32).min_width(0.0f32), [move running, move again])), sample(k, "Failed", move failed),
+            sample(k, "Folded when done", move past),
+        ])),
+        section(k, "Indicator", "", zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(24.0f32).flex_wrap(.Wrap).align_items(.Center), [
+            zrowui_fluidkit.thinking<Msg>(k, zrowui_fluidkit.thinking_words(), 1500u64), zrowui_fluidkit.thinking<Msg>(k, ["Listening to the take"], 700u64),
+            zrowui_fluidkit.thinking<Msg>(k, [], 3000u64),
+        ])),
+        bare_section(k, "One question", "", move short),
+    ])
+}
+
+pub fn chat_source() -> str {
+    "// A take and how loud it may get.\npub struct Take {\n    pub name: str\n    pub seconds: u32 = 300u32\n    pub gain: f32 = -6.0f32\n}\n\npub fn Take.label(t: Take) -> str {\n    let minutes = t.seconds / 60u32\n    if minutes == 0u32 { return \"$${t.name}, short\" }\n    \"$${t.name}, $$minutes min\"\n}\n"
+}
+
+fn code_sample(i: u64) -> str {
+    match i {
+        0u64 => "import { open } from \"./recorder\"\n\nexport async function record(room: string) {\n  const take = await open(room)\n  take.gain = 0\n  take.gain = -6\n  take.limit = true\n  return take.start({ minutes: 5 })\n}\n",
+        1u64 => "{\n  \"place\": \"Harbour\",\n  \"takes\": 3,\n  \"gain\": -6.5,\n  \"stereo\": true,\n  \"tags\": [\"water\", \"dawn\"]\n}\n",
+        2u64 => "# Join the takes of one morning\nDAY=2027-03-12\nls takes/$$DAY | sort > list.txt\nffmpeg -f concat -i list.txt -c copy \"morning-$$DAY.wav\"\n",
+        3u64 => "ffmpeg -i harbour-morning-take-03.wav -af \"highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11\" -ar 48000 -c:a pcm_s24le harbour-morning-take-03-master.wav",
+        _ => "type Meter = { peak: number; rms: number }\n\n/** Loudness of one block of samples. */\nexport function measure(samples: Float32Array): Meter {\n  let peak = 0\n  let sum = 0\n  for (const value of samples) {\n    const level = Math.abs(value)\n    if (level > peak) peak = level\n    sum += value * value\n  }\n  return { peak, rms: Math.sqrt(sum / samples.length) }\n}\n\nexport function label(meter: Meter): string {\n  const db = 20 * Math.log10(meter.rms)\n  return `$${db.toFixed(1)} dB`\n}\n",
+    }
+}
+
+fn code_props(c: ChatState, i: u64, id: str, language: zrowui_fluidkit.CodeLanguage) -> zrowui_fluidkit.CodeBlockProps {
+    zrowui_fluidkit.CodeBlockProps.new(id, language, code_sample(i)).with_copy_status(if c.copied_code == .Some(i) { .Copied } else { .Idle })
+}
+
+pub fn code_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let c = s.chat
+    let status: zrowui_fluidkit.InputCopyStatus = match c.copied { "" => .Idle, "Copied" => .Copied, _ => .Error }
+    let lead = zrowui_fluidkit.CodeBlockProps.new("code-lead", .Blood, chat_source()).with_title("take.blood").with_line_numbers(true)
+        .with_mark(.Highlighted, 8u64, 10u64).with_copy_status(status)
+    let diff = code_props(c, 0u64, "code-diff", .TypeScript).with_title("recorder.ts").with_line_numbers(true).with_mark(.Removed, 5u64, 5u64).with_mark(.Added, 6u64, 7u64)
+    let json = code_props(c, 1u64, "code-json", .Json).with_title("session.json")
+    let shell = code_props(c, 2u64, "code-shell", .Shell)
+    let wrapped = code_props(c, 3u64, "code-wrapped", .Shell).with_hidden_header(true).with_wrap(true)
+    let long = code_props(c, 4u64, "code-long", .TypeScript).with_title("meter.ts").with_line_numbers(true).with_collapse(8u64, c.code_open)
+    stack([
+        bare_section(k, "Code block", "Long lines scroll sideways and the line numbers stay.", zrowui_fluidkit.code_panel<Msg>(k, lead, .Some(.Chat(.Copy)), .None)),
+        bare_section(k, "Changes", "Added and removed lines carry a sign as well as a colour.", zrowui_fluidkit.code_panel<Msg>(k, diff, .Some(.Chat(.CopyCode(0u64))), .None)),
+        bare_section(k, "Languages", "", columns_of_two([
+            zrowui_fluidkit.code_panel<Msg>(k, json, .Some(.Chat(.CopyCode(1u64))), .None), zrowui_fluidkit.code_panel<Msg>(k, shell, .Some(.Chat(.CopyCode(2u64))), .None),
+        ])),
+        bare_section(k, "Command", "Without a header the lines can wrap.", zrowui_fluidkit.code_panel<Msg>(k, wrapped, .Some(.Chat(.CopyCode(3u64))), .None)),
+        bare_section(k, "Long code", "", zrowui_fluidkit.code_panel<Msg>(k, long, .Some(.Chat(.CopyCode(4u64))), .Some(.Chat(.CodeOpen)))),
+    ])
+}
+
+fn typed(value: str) -> zrowui_ui.UiEvent {
+    let ev = zrowui_ui.UiEvent.empty()
+    ev.value = value.clone()
+    ev
+}
+
+/// Runs the demo clock for `ms`, a frame at a time.
+fn run_chat(mut s: ChatState, from: u64, ms: u64) -> u64 {
+    let now = from
+    while now < from + ms { now += 50u64; let _ = chat_tick(mut s, now) }
+    now
+}
+
+test "a message written while a reply runs waits, and goes with its files when the reply ends" {
+    let s = ChatState.new()
+    let messages = s.messages.len()
+    update_chat(mut s, .Draft, typed("  Follow up on the tide  "))
+    update_chat(mut s, .Attach, typed(""))
+    update_chat(mut s, .Send, typed(""))
+    assert s.draft == "" && s.files.is_empty() && s.messages.len() == messages
+    assert s.queued.len() == 3u64 && s.queued.items[2u64].body == "Follow up on the tide" && s.queued.items[2u64].files.len() == 1u64
+    let now = run_chat(mut s, 1000u64, 60000u64)
+    assert s.queued.items.is_empty() && s.reply.is_none() && !chat_wants_tick(s)
+    // Three replies and three queued messages on top, and the last reply.
+    assert s.messages.len() == messages + 7u64
+    assert s.messages[messages].body == demo_answer(0u64)
+    update_chat(mut s, .Send, typed(""))
+    assert s.reply.is_none()
+    let _ = now
+}
+
+test "sending from the queue ends the running reply where it is and marks the arrival once" {
+    let s = ChatState.new()
+    let messages = s.messages.len()
+    update_chat(mut s, .Queue(.Send("q-0")), typed(""))
+    assert s.messages.len() == messages + 2u64 && s.queued.len() == 1u64
+    let last = s.messages.len() - 1u64
+    assert s.messages[last].arrival.is_some() && s.messages[last - 1u64].body.len() < demo_answer(0u64).len()
+    update_chat(mut s, .Stop, typed(""))
+    assert s.reply.is_none() && s.messages.len() == messages + 2u64
+    update_chat(mut s, .Draft, typed("Thanks"))
+    update_chat(mut s, .Send, typed(""))
+    assert s.messages[last].arrival.is_none() && s.messages[last + 1u64].body == "Thanks"
+}
+
+test "editing a queued message puts it back in the field" {
+    let s = ChatState.new()
+    update_chat(mut s, .Queue(.Edit("q-0")), typed(""))
+    assert s.draft == "The schedule" && s.files.len() == 1u64 && s.queued.len() == 1u64
+}
+
+test "copying names its text and keeps the host contract" {
+    let s = ChatState.new()
+    assert chat_copy_text(s, .Copy) == .Some(chat_source())
+    assert chat_copy_text(s, .CopyMessage(1u64)) == .Some(s.messages[1u64].body.clone())
+    assert chat_copy_text(s, .CopyMessage(99u64)).is_none() && chat_copy_text(s, .Send).is_none()
+    chat_copied(mut s, .Copy, true)
+    chat_copied(mut s, .CopyMessage(1u64), true)
+    chat_copied(mut s, .CopyCode(2u64), true)
+    assert s.copied == "Copied" && s.copied_msg == .Some(1u64) && s.copied_code == .Some(2u64)
+    update_chat(mut s, .CopyMessage(1u64), typed(""))
+    assert s.copied_msg.is_none()
+    chat_copy_seen(mut s)
+    assert s.copied.is_empty() && s.copied_code.is_none()
+}
+
+test "the steps run to their end and stop asking for time" {
+    let s = ChatState.new()
+    let now = 1000u64
+    while steps_wants_tick(s) && now < 60000u64 { now += 100u64; let _ = steps_tick(mut s, now) }
+    assert now < 60000u64
+    for step in demo_steps(s.steps_ms, true) { assert step.status == .Done }
+    update_chat(mut s, .RunSteps, typed(""))
+    let steps = demo_steps(s.steps_ms, true)
+    assert steps[0u64].status == .Running && steps[1u64].status == .Pending && steps_wants_tick(s)
+}

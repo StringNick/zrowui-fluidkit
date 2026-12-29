@@ -1,0 +1,181 @@
+namespace zrowui_fluidkit
+
+test "number input preserves a draft and steps on the min grid" {
+    assert number_edit("2", .Edit, "-", 1, 6, 2) == "-"
+    assert number_edit("4", .Increase, "", 1, 6, 2) == "5"
+    assert number_edit("4", .Decrease, "", 1, 6, 2) == "3"
+    assert number_edit("5", .Increase, "", 1, 6, 2) == "5"
+}
+
+test "number field cancels edits and bounds a commit" {
+    let s = NumberFieldState.new(14)
+    s.update(.Edit, "11", 10, 24, 1)
+    s.update(.Cancel, "", 10, 24, 1)
+    assert s.value == 14 && s.draft.is_none()
+    s.update(.Edit, "44", 10, 24, 1)
+    s.update(.Commit, "", 10, 24, 1)
+    assert s.value == 24
+}
+
+test "number field marks invalid drafts while allowing partial sign input" {
+    let s = NumberFieldState.new(14)
+    assert !s.is_invalid(10, 24)
+    s.update(.Edit, "-", 10, 24, 1)
+    assert !s.is_invalid(10, 24)
+    s.update(.Edit, "99", 10, 24, 1)
+    assert s.is_invalid(10, 24)
+    s.update(.Edit, "abc", 10, 24, 1)
+    assert s.is_invalid(10, 24)
+    s.update(.Commit, "", 10, 24, 1)
+    assert s.value == 14 && s.draft.is_none() && !s.is_invalid(10, 24)
+}
+
+test "decimal stepper preserves partial drafts and steps without float drift" {
+    assert is_partial_number_draft("", true)
+    assert is_partial_number_draft("-", true)
+    assert is_partial_number_draft(".", true)
+    assert is_partial_number_draft("-.", true)
+    assert is_partial_number_draft("1.", true)
+    assert !is_partial_number_draft("1.2", true)
+    assert !is_partial_number_draft("1..2", true)
+    assert !is_partial_number_draft("1.", false)
+    assert number_decimal_edit("1.5", .Edit, "1.", 1.0f64, 2.5f64, 0.25f64, 2u32) == "1."
+    assert number_decimal_edit("1.5", .Increase, "", 1.0f64, 2.5f64, 0.25f64, 2u32) == "1.75"
+    assert number_decimal_edit("1.5", .Decrease, "", 1.0f64, 2.5f64, 0.25f64, 2u32) == "1.25"
+    assert number_decimal_edit("2.5", .Increase, "", 1.0f64, 2.5f64, 0.25f64, 2u32) == "2.5"
+    assert number_decimal_edit("1.25", .Min, "", 1.0f64, 2.5f64, 0.25f64, 2u32) == "1"
+    assert number_decimal_edit("1.25", .Max, "", 1.0f64, 2.5f64, 0.25f64, 2u32) == "2.5"
+    assert number_decimal_edit("0", .Decrease, "", -0.5f64, 0.5f64, 0.25f64, 2u32) == "-0.25"
+    assert number_decimal_edit("0.05", .Increase, "", 0.0f64, 1.0f64, 0.05f64, 2u32) == "0.1"
+    assert format_decimal(-0.0f64, 2u32) == "0"
+    assert format_decimal(0.05f64, 2u32) == "0.05"
+}
+
+test "decimal field state handles fractional draft validation cancel and commit" {
+    let d = DecimalFieldState.new(1.5f64, 2u32)
+    assert d.display() == "1.5"
+    assert !d.is_invalid(1.0f64, 2.5f64)
+    d.update(.Edit, "1.", 1.0f64, 2.5f64, 0.25f64)
+    assert d.display() == "1."
+    assert !d.is_invalid(1.0f64, 2.5f64)
+    d.update(.Edit, "3.2", 1.0f64, 2.5f64, 0.25f64)
+    assert d.is_invalid(1.0f64, 2.5f64)
+    d.update(.Cancel, "", 1.0f64, 2.5f64, 0.25f64)
+    assert d.display() == "1.5" && d.draft.is_none()
+    d.update(.Edit, "1.6", 1.0f64, 2.5f64, 0.25f64)
+    d.update(.Commit, "", 1.0f64, 2.5f64, 0.25f64)
+    assert d.display() == "1.5"
+    d.update(.Increase, "", 1.0f64, 2.5f64, 0.25f64)
+    assert d.display() == "1.75"
+    d.update(.Edit, "0.5", 1.0f64, 2.5f64, 0.25f64)
+    d.update(.Commit, "", 1.0f64, 2.5f64, 0.25f64)
+    assert d.display() == "1"
+}
+
+test "number edit handles negative ranges and inverted bounds safely" {
+    assert number_edit("-2", .Decrease, "", -5, 5, 2) == "-3"
+    assert number_edit("0", .Increase, "", -5, 5, 2) == "1"
+    assert number_edit("7", .Commit, "", 10, 2, 1) == "7"
+}
+
+fn number_press_event(shift: bool, alt: bool, x: f32) -> zrowui_ui.UiEvent {
+    let ev = zrowui_ui.UiEvent.empty()
+    ev.shift = shift
+    ev.alt = alt
+    ev.x = x
+    ev
+}
+
+test "a held stepper waits, repeats evenly and then doubles its pace" {
+    let s = NumberFieldState.new(0)
+    let ev = number_press_event(false, false, 0.0f32)
+    s.handle(.Hold(true), ev, 0, 1000, 1)
+    assert s.value == 1 && s.drive.is_holding()
+    assert !s.tick(5000u64, 0, 1000, 1)
+    assert !s.tick(5399u64, 0, 1000, 1)
+    assert s.tick(5400u64, 0, 1000, 1) && s.value == 2
+    assert !s.tick(5459u64, 0, 1000, 1)
+    assert s.tick(5460u64, 0, 1000, 1) && s.value == 3
+    let now = 5460u64
+    while s.value < 21 { now += 60u64; let _ = s.tick(now, 0, 1000, 1) }
+    assert now == 5460u64 + 18u64 * 60u64
+    assert s.tick(now + 30u64, 0, 1000, 1) && s.value == 22
+    s.handle(.Release, ev, 0, 1000, 1)
+    // The click that ends the press does not step again. The next one, without a press, does.
+    s.handle(.Tap(true), ev, 0, 1000, 1)
+    assert s.value == 22 && !s.tick(now + 9000u64, 0, 1000, 1)
+    s.handle(.Tap(true), ev, 0, 1000, 1)
+    assert s.value == 23
+}
+
+test "a hold catches up after a late frame and ends at the bound" {
+    let s = NumberFieldState.new(0)
+    s.handle(.Hold(true), number_press_event(false, false, 0.0f32), 0, 5, 1)
+    let _ = s.tick(0u64, 0, 5, 1)
+    assert s.tick(520u64, 0, 5, 1) && s.value == 4
+    let _ = s.tick(700u64, 0, 5, 1)
+    assert s.value == 5
+    let _ = s.tick(900u64, 0, 5, 1)
+    assert !s.drive.is_holding()
+}
+
+test "shift takes ten steps and alt a tenth" {
+    let s = NumberFieldState.new(20)
+    s.handle(.Tap(true), number_press_event(true, false, 0.0f32), 0, 200, 10)
+    assert s.value == 120
+    s.handle(.Tap(false), number_press_event(false, true, 0.0f32), 0, 200, 10)
+    assert s.value == 119
+    s.update(.IncreaseLarge, "", 0, 200, 10)
+    assert s.value == 200
+    assert number_edit("4", .IncreaseSmall, "", 0, 10, 1) == "5"
+    assert number_decimal_edit("1.5", .IncreaseSmall, "", 0.0f64, 2.0f64, 0.5f64, 2u32) == "1.55"
+}
+
+test "a dragged label steps every four points and keeps the remainder" {
+    let s = NumberFieldState.new(50)
+    s.handle(.Scrub, number_press_event(false, false, 90.0f32), 0, 100, 1)
+    assert s.value == 50
+    s.handle(.ScrubStart, number_press_event(false, false, 10.0f32), 0, 100, 1)
+    s.handle(.Scrub, number_press_event(false, false, 13.0f32), 0, 100, 1)
+    assert s.value == 50 && s.drive.is_scrubbing()
+    s.handle(.Scrub, number_press_event(false, false, 23.0f32), 0, 100, 1)
+    assert s.value == 53
+    s.handle(.Scrub, number_press_event(false, false, 26.0f32), 0, 100, 1)
+    assert s.value == 54
+    s.handle(.Scrub, number_press_event(false, false, 10.0f32), 0, 100, 1)
+    assert s.value == 50
+    s.handle(.ScrubEnd, number_press_event(false, false, 10.0f32), 0, 100, 1)
+    assert !s.drive.is_scrubbing()
+}
+
+test "a formatted number reads back what it shows" {
+    let f = NumberFormat.new().with_prefix("$").with_groups(true)
+    assert f.show("1234567.5") == "$1,234,567.5" && f.show("-900") == "-$900"
+    assert f.clean("$1,234,567.5") == "1234567.5" && f.clean("-$900") == "-900"
+    let s = NumberFieldState.new(1200).with_format(NumberFormat.new().with_suffix(" px"))
+    assert s.display() == "1200 px"
+    s.update(.Edit, "90 px", 0, 2000, 1)
+    assert !s.is_invalid(0, 2000)
+    s.update(.Commit, "", 0, 2000, 1)
+    assert s.value == 90
+}
+
+test "the kit timer starts on its first tick and fires once" {
+    let t = KitTimer.new()
+    assert !t.tick(10u64)
+    t.start(100u64)
+    assert !t.tick(1000u64) && !t.tick(1099u64) && t.tick(1100u64)
+    assert !t.is_running() && !t.tick(5000u64)
+}
+
+test "red words can be read on every surface, and in a menu at rest, hovered and chosen" {
+    for k in [Kit.light(), Kit.dark()] {
+        for level in 1u32..=6u32 {
+            let page = k.with_level(level)
+            assert contrast(invalid_ink(page), page.surface()) >= 4.5f32
+            for ground in [page.surface(), over(page.surface(), k.theme.hover), over(page.surface(), k.theme.active)] {
+                assert contrast(ink_on(k.theme, k.theme.destructive, ground), ground) >= 4.5f32
+            }
+        }
+    }
+}

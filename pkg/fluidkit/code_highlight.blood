@@ -1,0 +1,238 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum CodeLanguage { Plain, Blood, TypeScript, Json, Shell }
+
+@derive(Copy, Eq, Show)
+pub enum CodeTokenKind { Keyword, Type, Function, Property, Text, Number, Constant, Comment }
+
+/// Byte offsets into the source. What no token covers is plain code.
+@derive(Copy, Eq, Show)
+pub struct CodeToken {
+    pub kind: CodeTokenKind
+    pub start: u64
+    pub end: u64
+}
+
+/// The language of a fence label or a file extension: `ts`, `TypeScript`, `sh`, `main.blood`.
+pub fn CodeLanguage.from_name(name: str) -> CodeLanguage {
+    let low = menu_lower(name)
+    let parts = low.split(".")
+    match parts[parts.len() - 1u64] {
+        "blood" => .Blood,
+        "ts" | "tsx" | "js" | "jsx" | "typescript" | "javascript" => .TypeScript,
+        "json" => .Json,
+        "sh" | "bash" | "zsh" | "shell" | "terminal" => .Shell,
+        _ => .Plain,
+    }
+}
+
+pub fn CodeLanguage.title(l: CodeLanguage) -> str {
+    match l { .Plain => "Text", .Blood => "Blood", .TypeScript => "TypeScript", .Json => "JSON", .Shell => "Shell" }
+}
+
+fn code_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+fn code_upper(b: u8) -> bool { b >= 65u8 && b <= 90u8 }
+fn code_word(b: u8) -> bool { code_digit(b) || code_upper(b) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 36u8 || b >= 128u8 }
+
+fn code_keyword(l: CodeLanguage, word: str) -> bool {
+    match l {
+        .Blood => match word {
+            "as" | "break" | "capability" | "catch" | "const" | "continue" | "defer" | "else" | "enum" | "extern" | "fail" | "fails" | "fn" | "for"
+            | "from" | "if" | "impl" | "in" | "is" | "let" | "loop" | "match" | "move" | "mut" | "namespace" | "needs" | "provide" | "pub" | "return"
+            | "struct" | "test" | "assert" | "trait" | "try" | "type" | "view" | "while" => true,
+            _ => false,
+        },
+        .TypeScript => match word {
+            "abstract" | "as" | "async" | "await" | "break" | "case" | "catch" | "class" | "const" | "continue" | "default" | "delete" | "do" | "else"
+            | "enum" | "export" | "extends" | "finally" | "for" | "from" | "function" | "if" | "implements" | "import" | "in" | "instanceof" | "interface"
+            | "keyof" | "let" | "new" | "of" | "private" | "public" | "readonly" | "return" | "satisfies" | "static" | "switch" | "throw" | "try" | "type"
+            | "typeof" | "var" | "void" | "while" | "yield" => true,
+            _ => false,
+        },
+        .Shell => match word {
+            "if" | "then" | "else" | "elif" | "fi" | "for" | "in" | "do" | "done" | "while" | "case" | "esac" | "function" | "return" | "export" | "local" => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn code_type(l: CodeLanguage, word: str) -> bool {
+    if l == .Json || l == .Shell { return false }
+    if code_upper(word.byte(0u64)) { return true }
+    match word {
+        "str" | "bool" | "u8" | "u16" | "u32" | "u64" | "i32" | "i64" | "f32" | "f64" => l == .Blood,
+        "string" | "number" | "boolean" | "unknown" | "any" | "never" | "object" => l == .TypeScript,
+        _ => false,
+    }
+}
+
+fn code_constant(word: str) -> bool {
+    match word { "true" | "false" | "null" | "undefined" | "this" | "self" | "None" => true, _ => false }
+}
+
+fn code_skip_space(source: str, at: u64) -> u64 {
+    let i = at
+    while i < source.len() && (source.byte(i) == 32u8 || source.byte(i) == 9u8) { i += 1u64 }
+    i
+}
+
+fn code_starts(source: str, at: u64, a: u8, b: u8) -> bool {
+    at + 1u64 < source.len() && source.byte(at) == a && source.byte(at + 1u64) == b
+}
+
+/// End of a quoted run. A quote that does not close stops at the line, except where the language lets it go on.
+fn code_quote_end(source: str, at: u64, across_lines: bool, escapes: bool) -> u64 {
+    let quote = source.byte(at)
+    let i = at + 1u64
+    while i < source.len() {
+        let b = source.byte(i)
+        if b == 92u8 && escapes { i += 2u64; continue }
+        if b == quote { return i + 1u64 }
+        if b == 10u8 && !across_lines { return i }
+        i += 1u64
+    }
+    source.len()
+}
+
+/// A lexer, not a parser: it never fails, and it covers unfinished code while it streams in.
+pub fn highlight_code(language: CodeLanguage, source: str) -> Vec<CodeToken> {
+    let out: Vec<CodeToken> = []
+    if language == .Plain { return out }
+    let n = source.len()
+    let i = 0u64
+    // In a shell the first word of a command is what runs.
+    let command = true
+    while i < n {
+        let b = source.byte(i)
+        if b == 10u8 { command = true; i += 1u64; continue }
+        if b == 32u8 || b == 9u8 || b == 13u8 { i += 1u64; continue }
+        let line_comment = match language {
+            .Blood | .TypeScript => code_starts(source, i, 47u8, 47u8),
+            .Shell => b == 35u8 && (i == 0u64 || source.byte(i - 1u64) <= 32u8),
+            _ => false,
+        }
+        if line_comment {
+            let end = i
+            while end < n && source.byte(end) != 10u8 { end += 1u64 }
+            out.push(CodeToken { kind: .Comment, start: i, end: end })
+            i = end
+            continue
+        }
+        if (language == .TypeScript || language == .Blood) && code_starts(source, i, 47u8, 42u8) {
+            let end = i + 2u64
+            while end < n && !code_starts(source, end, 42u8, 47u8) { end += 1u64 }
+            end = std.num.min(n, end + 2u64)
+            out.push(CodeToken { kind: .Comment, start: i, end: end })
+            i = end
+            continue
+        }
+        if b == 34u8 || (b == 39u8 && language != .Json) || (b == 96u8 && language == .TypeScript) {
+            let end = std.num.min(n, code_quote_end(source, i, b == 96u8 || language == .Shell, !(language == .Shell && b == 39u8)))
+            let after = code_skip_space(source, end)
+            let key = language == .Json && after < n && source.byte(after) == 58u8
+            out.push(CodeToken { kind: if key { .Property } else { .Text }, start: i, end: end })
+            i = end
+            command = false
+            continue
+        }
+        if language == .Shell {
+            if b == 124u8 || b == 59u8 || b == 38u8 || b == 40u8 { command = true; i += 1u64; continue }
+            if b == 36u8 {
+                let end = i + 1u64
+                if end < n && source.byte(end) == 123u8 {
+                    while end < n && source.byte(end) != 125u8 && source.byte(end) != 10u8 { end += 1u64 }
+                    if end < n && source.byte(end) == 125u8 { end += 1u64 }
+                } else {
+                    while end < n && code_word(source.byte(end)) && source.byte(end) != 36u8 { end += 1u64 }
+                }
+                if end > i + 1u64 { out.push(CodeToken { kind: .Constant, start: i, end: end }) }
+                i = end
+                continue
+            }
+            let end = i
+            while end < n {
+                let c = source.byte(end)
+                if c <= 32u8 || c == 34u8 || c == 39u8 || c == 36u8 || c == 59u8 || c == 124u8 || c == 38u8 || c == 40u8 || c == 41u8 { break }
+                end += 1u64
+            }
+            if end == i { i += 1u64; continue }
+            let word = source[i..end]
+            if code_keyword(language, word) {
+                out.push(CodeToken { kind: .Keyword, start: i, end: end })
+            } else if command && word.contains("=") {
+                // `NAME=value` goes before the command.
+                let split = word.find("=") catch { NotFound => word.len() }
+                out.push(CodeToken { kind: .Constant, start: i, end: i + split })
+            } else if command {
+                out.push(CodeToken { kind: .Function, start: i, end: end })
+                command = false
+            } else if b == 45u8 {
+                out.push(CodeToken { kind: .Property, start: i, end: end })
+            }
+            i = end
+            continue
+        }
+        let negative = b == 45u8 && language == .Json && i + 1u64 < n && code_digit(source.byte(i + 1u64))
+        if code_digit(b) || negative {
+            let end = i + 1u64
+            while end < n {
+                let c = source.byte(end)
+                let range = c == 46u8 && code_starts(source, end, 46u8, 46u8)
+                if range || !(code_word(c) || (c == 46u8 && end + 1u64 < n && code_digit(source.byte(end + 1u64)))) { break }
+                end += 1u64
+            }
+            out.push(CodeToken { kind: .Number, start: i, end: end })
+            i = end
+            continue
+        }
+        if b == 64u8 && language != .Json {
+            let end = i + 1u64
+            while end < n && code_word(source.byte(end)) { end += 1u64 }
+            out.push(CodeToken { kind: .Constant, start: i, end: end })
+            i = end
+            continue
+        }
+        if code_word(b) {
+            let end = i + 1u64
+            while end < n && code_word(source.byte(end)) { end += 1u64 }
+            let word = source[i..end]
+            let member = i > 0u64 && source.byte(i - 1u64) == 46u8 && !(i > 1u64 && source.byte(i - 2u64) == 46u8)
+            let next = code_skip_space(source, end)
+            let after = if next < n { source.byte(next) } else { 0u8 }
+            let generic_call = language == .Blood && end < n && source.byte(end) == 60u8
+            let kind: Option<CodeTokenKind> = if code_constant(word) { .Some(.Constant) }
+                else if !member && code_keyword(language, word) { .Some(.Keyword) }
+                else if code_type(language, word) { .Some(.Type) }
+                else if after == 40u8 || generic_call { .Some(.Function) }
+                else if member || (after == 58u8 && !code_starts(source, next, 58u8, 58u8)) { .Some(.Property) }
+                else { .None }
+            if kind is .Some(found) { out.push(CodeToken { kind: found, start: i, end: end }) }
+            i = end
+            continue
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// The tint under code: 7 % of the text colour, over whatever the block stands on.
+pub fn code_surface(k: Kit) -> zrowui_core_tree.Color { alpha_f(k.theme.foreground, 0.07f32) }
+
+/// Line numbers and the header. `muted_foreground` alone is under 4.5:1 on the tint in the light theme.
+pub fn code_muted(k: Kit) -> zrowui_core_tree.Color { if k.theme.dark { zrowui_ui.hex(0xbdbdbdu32) } else { zrowui_ui.hex(0x5c5c5cu32) } }
+
+pub fn code_ink(k: Kit, kind: CodeTokenKind) -> zrowui_core_tree.Color {
+    let (light, dark) = match kind {
+        .Keyword => (0xa0111fu32, 0xffa8a2u32),
+        .Type => (0x853200u32, 0xffb77au32),
+        .Function => (0x5a32a8u32, 0xd8b5ffu32),
+        .Property => (0x0b4f8au32, 0x9ecbffu32),
+        .Text => (0x0b5a2bu32, 0x8fe3a5u32),
+        .Number => (0x0a48a0u32, 0x8ac7ffu32),
+        .Constant => (0x0a48a0u32, 0x8ac7ffu32),
+        .Comment => (0x525964u32, 0xb7bfc8u32),
+    }
+    zrowui_ui.hex(if k.theme.dark { dark } else { light })
+}

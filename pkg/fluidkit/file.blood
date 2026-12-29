@@ -1,0 +1,142 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum FileKind { Document, Image, Pdf }
+
+pub struct ChatMessageFile {
+    pub id: str
+    pub name: str
+    pub media_type: str
+    pub kind: FileKind
+    pub size_label: str = ""
+    /// A decoded picture the host uploaded, or 0.
+    pub image: u64 = 0u64
+    /// Two colours of the picture, shown until it is decoded.
+    pub cover: Option<[zrowui_core_tree.Color; 2]> = .None
+}
+
+pub fn ChatMessageFile.new(id: str, name: str, media_type: str) -> ChatMessageFile {
+    let kind = if media_type.starts_with("image/") {
+        FileKind.Image
+    } else if media_type == "application/pdf" {
+        FileKind.Pdf
+    } else {
+        FileKind.Document
+    }
+    ChatMessageFile { id: id.clone(), name: name.clone(), media_type: media_type.clone(), kind: kind, size_label: "" }
+}
+
+pub fn ChatMessageFile.with_size_label(move f: ChatMessageFile, label: str) -> ChatMessageFile {
+    f.size_label = label.clone()
+    f
+}
+
+pub fn ChatMessageFile.with_image(move f: ChatMessageFile, image: u64) -> ChatMessageFile { f.image = image; f }
+pub fn ChatMessageFile.with_cover(move f: ChatMessageFile, top: zrowui_core_tree.Color, bottom: zrowui_core_tree.Color) -> ChatMessageFile {
+    f.cover = .Some([top, bottom])
+    f
+}
+
+pub fn file_name(f: ChatMessageFile) -> str {
+    if f.name.is_empty() { "Attachment" } else { f.name.clone() }
+}
+
+pub fn file_key(f: ChatMessageFile) -> str {
+    if f.id.is_empty() { f.name.clone() } else { f.id.clone() }
+}
+
+pub fn attachment_fill(dark: bool) -> zrowui_core_tree.Color {
+    zrowui_ui.hex(if dark { 0x525252u32 } else { 0xe5e5e5u32 })
+}
+
+pub struct FileThumbnailProps {
+    pub file: ChatMessageFile
+    pub size: f32 = 64.0f32
+    pub radius: Option<f32> = .None
+    pub test_id: str = ""
+    pub loading: bool = false
+    /// Keep the remove button in sight: there is no hover on touch.
+    pub remove_shown: bool = false
+}
+
+pub fn FileThumbnailProps.new(file: ChatMessageFile) -> FileThumbnailProps {
+    FileThumbnailProps { file: file.clone() }
+}
+
+pub fn FileThumbnailProps.with_size(move p: FileThumbnailProps, edge: f32) -> FileThumbnailProps {
+    p.size = edge
+    p
+}
+
+pub fn FileThumbnailProps.with_radius(move p: FileThumbnailProps, r: f32) -> FileThumbnailProps {
+    p.radius = .Some(r)
+    p
+}
+
+pub fn FileThumbnailProps.with_test_id(move p: FileThumbnailProps, id: str) -> FileThumbnailProps {
+    p.test_id = id.clone()
+    p
+}
+
+pub fn FileThumbnailProps.with_loading(move p: FileThumbnailProps, on: bool) -> FileThumbnailProps { p.loading = on; p }
+pub fn FileThumbnailProps.with_remove_shown(move p: FileThumbnailProps, on: bool) -> FileThumbnailProps { p.remove_shown = on; p }
+
+fn file_extension(f: ChatMessageFile) -> str {
+    let parts = f.name.split(".")
+    if parts.len() < 2u64 { return "" }
+    let ext = parts[parts.len() - 1u64]
+    if ext.len() == 0u64 || ext.len() > 4u64 { "" } else { ext.clone() }
+}
+
+/// A square attachment tile. The host decodes: it gives `with_image` or, until then, `with_cover`.
+pub fn file_thumbnail<Msg: std.Clone>(k: Kit, p: FileThumbnailProps, remove: Option<Msg>) -> zrowui_ui.View<Msg> {
+    let edge = half(std.f32.max(20.0f32, p.size) * k.scale)
+    let radius = std.f32.min(p.radius ?? k.shape.bg, edge * 0.5f32)
+    let hairline = zrowui_ui.rgba(if k.theme.dark { 255u8 } else { 0u8 }, if k.theme.dark { 255u8 } else { 0u8 }, if k.theme.dark { 255u8 } else { 0u8 }, 26u8)
+    let fill = zrowui_ui.Style.new().width_pct(100.0f32).height_pct(100.0f32).border_radius(radius).background_color(attachment_fill(k.theme.dark))
+        .align_items(.Center).justify_content(.Center).gap(half(4.0f32 * k.scale)).clip(true)
+    let pictured = p.file.image != 0u64 || p.file.cover.is_some()
+    if p.file.cover is .Some(c) {
+        fill = fill.background_gradient([0.5f32, 0.0f32], [0.5f32, 1.0f32], [
+            zrowui_ui.GradientStop { at: 0.0f32, color: c[0u64] }, zrowui_ui.GradientStop { at: 1.0f32, color: c[1u64] },
+        ])
+    }
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    let glyph = half(std.f32.max(14.0f32 * k.scale, edge * 0.35f32))
+    // On the tile's own grey the muted ink is under 4.5:1.
+    let ink = zrowui_ui.hex(if k.theme.dark { 0xe5e5e5u32 } else { 0x525252u32 })
+    if p.loading {
+        let turn = zrowui_ui.Keyframes.new(1000u32).repeat(.Infinite)
+            .stop(zrowui_ui.KeyframeStop.at(0.0f32).rotate(0.0f32)).stop(zrowui_ui.KeyframeStop.at(1.0f32).rotate(360.0f32))
+        kids.push(icon<Msg>(.Loader, half(std.f32.min(glyph, 20.0f32 * k.scale)), ink).with_keyframes(move turn))
+    } else if !pictured {
+        let ext = file_extension(p.file)
+        let labelled = edge >= 56.0f32 * k.scale && !ext.is_empty()
+        let name = match p.file.kind { .Image => IconName.Image, .Pdf => IconName.FileText, .Document => IconName.File }
+        kids.push(icon<Msg>(name, if labelled { half(20.0f32 * k.scale) } else { glyph }, ink))
+        if labelled { kids.push(text<Msg>(k, ext, .Micro, ink)) }
+    }
+    let face = zrowui_ui.col<Msg>(fill, move kids)
+    if p.file.image != 0u64 { face = face.with_image(p.file.image) }
+    let label = if p.file.size_label.is_empty() { file_name(p.file) } else { "${file_name(p.file)}, ${p.file.size_label}" }
+    let line = zrowui_ui.box_view<Msg>(overlay_inset().border_radius(radius).border(1.0f32, hairline).pointer_events(.None), [])
+    let tile = zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().size(edge, edge).flex_shrink(0.0f32).border_radius(radius), [move face, move line])
+        .with_role("img").with_ax_label(label).tooltip(label, zrowui_ui.AnchoredPlacement.above()).group("file-tile")
+    if p.loading { tile = tile.with_state(.Busy, true) }
+    if !p.test_id.is_empty() { tile = tile.with_test_id(p.test_id) }
+    if remove.clone() is .Some(msg) {
+        let badge_edge = half(20.0f32 * k.scale)
+        let shown = zrowui_ui.Style.new().opacity(1.0f32)
+        let btn = zrowui_ui.View.new<Msg>(.Button)
+            .with_style(zrowui_ui.Style.new().position(.Absolute).top(half(4.0f32 * k.scale)).right(half(4.0f32 * k.scale))
+                .size(badge_edge, badge_edge).border_radius(badge_edge * 0.5f32).background_color(zrowui_ui.rgba(0u8, 0u8, 0u8, 230u8))
+                .align_items(.Center).justify_content(.Center).cursor(.Pointer).hit_slop(4.0f32).opacity(if p.remove_shown { 1.0f32 } else { 0.0f32 }))
+            .with_ax_label("Remove ${file_name(p.file)}")
+            .child(icon<Msg>(.X, half(12.0f32 * k.scale), zrowui_ui.hex(0xffffffu32)))
+            .on_click(move msg).when_group("file-tile", .Hovered, shown).when(.FocusVisible, shown.outline(1.0f32, 1.0f32, k.theme.focus))
+            .with_transition(fade())
+        if !p.test_id.is_empty() { btn = btn.with_test_id("${p.test_id}-remove") }
+        tile = tile.child(move btn)
+    }
+    tile
+}

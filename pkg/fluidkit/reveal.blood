@@ -1,0 +1,124 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum RevealPreset { Landing, LandingSubtle, Product, ProductSubtle }
+
+@derive(Copy, Eq, Show)
+pub struct RevealSpec {
+    pub distance: f32
+    pub scale: f32
+    pub step_ms: u16
+    pub tier: SpringTier
+    pub scroll_start: f32
+    pub scroll: f32
+}
+
+pub fn reveal_spec(preset: RevealPreset) -> RevealSpec {
+    match preset {
+        .Landing => RevealSpec { distance: 12.0f32, scale: 0.94f32, step_ms: 100u16, tier: .Slow, scroll_start: 12.0f32, scroll: 120.0f32 },
+        .LandingSubtle => RevealSpec { distance: 8.0f32, scale: 0.98f32, step_ms: 60u16, tier: .Slow, scroll_start: 8.0f32, scroll: 60.0f32 },
+        .Product => RevealSpec { distance: 0.0f32, scale: 1.0f32, step_ms: 60u16, tier: .Moderate, scroll_start: 0.0f32, scroll: 0.0f32 },
+        .ProductSubtle => RevealSpec { distance: 0.0f32, scale: 1.0f32, step_ms: 40u16, tier: .Moderate, scroll_start: 0.0f32, scroll: 0.0f32 },
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct RevealProps {
+    pub preset: RevealPreset = .Product
+    pub step: u32 = 0u32
+    pub item: bool = false
+    pub scroll: bool = false
+    pub nested: bool = false
+}
+
+pub fn RevealProps.delay_ms(p: RevealProps) -> u16 {
+    let spec = reveal_spec(p.preset)
+    let limit = if p.item { 7u32 } else { 3u32 }
+    let slot = std.num.min(p.step, limit).to_u16()
+    if p.scroll && spec.scroll > 0.0f32 { slot += if p.nested { 5u16 } else { 4u16 } }
+    spec.step_ms * slot
+}
+
+pub fn reveal<Msg>(k: Kit, p: RevealProps, move content: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    let spec = reveal_spec(p.preset)
+    let pose = zrowui_engine.EnterMotion.fade().nested().from_scale(spec.scale)
+        .from_offset(0.0f32, spec.distance).after(p.delay_ms())
+    // Fluid's product presets use a 200 ms fade rather than the moderate travel duration.
+    let timing = if spec.distance == 0.0f32 { zrowui_engine.Transition.spring(200u32, 0.0f32) } else { spring(spec.tier) }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().flex_shrink(0.0f32), [move content])
+        .with_transition(timing.only(zrowui_engine.MOTION_OPACITY | zrowui_engine.MOTION_TRANSFORM)).with_enter(pose)
+}
+
+pub fn reveal_items<Msg>(k: Kit, preset: RevealPreset, move items: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    let i = 0u32
+    for child in move items {
+        rows.push(reveal<Msg>(k, RevealProps { preset: preset, item: true, step: i }, move child))
+        i += 1u32
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(k.size.gap).flex_shrink(0.0f32), move rows)
+}
+
+/// A section's top relative to the viewport is its local layout y minus scroll_y.
+/// Keep this on the outer shell so the load pose and the scroll pose can overlap.
+pub fn RevealProps.scroll_style(p: RevealProps, top: f32, height: f32, viewport: f32) -> zrowui_ui.Style {
+    let spec = reveal_spec(p.preset)
+    if spec.scroll == 0.0f32 || viewport <= 0.0f32 || height <= 0.0f32 { return zrowui_ui.Style.new() }
+    let shift = if p.nested { spec.scroll * 0.5f32 } else { 0.0f32 }
+    let factor = std.f32.min(1.0f32, height / (spec.scroll + shift))
+    let a = (spec.scroll_start + shift) * factor
+    let span = (spec.scroll - spec.scroll_start) * factor
+    let entering = if p.scroll { std.f32.clamp((viewport - top - a) / span, 0.0f32, 1.0f32) } else { 1.0f32 }
+    let leaving = std.f32.clamp((top + height - a) / span, 0.0f32, 1.0f32)
+    let visible = std.f32.min(entering, leaving)
+    zrowui_ui.Style.new().opacity(visible).translate(0.0f32, (leaving - entering) * spec.distance)
+        .scale(spec.scale + visible * (1.0f32 - spec.scale))
+}
+
+@derive(Copy, Eq, Show)
+pub struct SkeletonProps {
+    pub width: Option<f32> = .None
+    pub height: Option<f32> = .None
+    pub radius: Option<f32> = .None
+    pub circle: bool = false
+    pub pulse: bool = true
+}
+
+pub fn skeleton<Msg>(k: Kit, p: SkeletonProps) -> zrowui_ui.View<Msg> {
+    let radius = if p.circle { 999.0f32 } else { p.radius ?? k.shape.item }
+    let shell = zrowui_ui.Style.new().height(p.height ?? k.size.pair(.Body).line_height).pointer_events(.None)
+    if p.width is .Some(w) { shell = shell.width(w) } else { shell = shell.width_pct(100.0f32) }
+    let fill = zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().flex_grow(1.0f32).border_radius(radius).background_color(k.theme.hover), [])
+    if p.pulse {
+        fill = fill.with_keyframes(zrowui_ui.Keyframes.new(2000u32).delay(410u32)
+            .stop(zrowui_ui.KeyframeStop.at(0.0f32).opacity(1.0f32))
+            .stop(zrowui_ui.KeyframeStop.at(1.0f32).opacity(0.5f32))
+            .easing(.EaseInOut).repeat(.Alternate))
+    }
+    zrowui_ui.col<Msg>(shell, [move fill]).with_transition(zrowui_engine.Transition.ease_in_out(250u16).only(zrowui_engine.MOTION_OPACITY))
+        .with_enter(zrowui_engine.EnterMotion.fade().nested().after(160u16))
+}
+
+pub fn skeleton_lines<Msg>(k: Kit, lines: u32) -> zrowui_ui.View<Msg> {
+    let bars: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u32..lines {
+        let bar = skeleton<Msg>(k, SkeletonProps {})
+        if lines > 1u32 && i + 1u32 == lines { bar = bar.merge_style(zrowui_ui.Style.new().width_pct(66.0f32)) }
+        bars.push(move bar)
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(8.0f32), move bars)
+}
+
+/// The native exit retains the outgoing skeleton under the new content without
+/// taking another layout slot. Use matching dimensions on the two sides.
+pub fn reveal_swap<Msg>(
+    k: Kit, loading: bool, move placeholder: zrowui_ui.View<Msg>, move content: zrowui_ui.View<Msg>,
+) -> zrowui_ui.View<Msg> {
+    let child = if loading {
+        placeholder.with_key("loading").with_exit(zrowui_engine.ExitMotion.fade(zrowui_engine.Transition.ease_out(200u16)))
+    } else {
+        content.with_key("loaded").with_transition(spring(.Moderate).only(zrowui_engine.MOTION_OPACITY))
+            .with_enter(zrowui_engine.EnterMotion.fade().nested())
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new(), [move child])
+}

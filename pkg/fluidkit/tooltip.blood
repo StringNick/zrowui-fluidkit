@@ -1,0 +1,30 @@
+namespace zrowui_fluidkit
+
+pub fn tooltip<Msg>(k: Kit, label: str, move trigger: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    tooltip_at<Msg>(k, label, .Top, move trigger)
+}
+
+pub fn tooltip_at<Msg>(k: Kit, label: str, side: zrowui_ui.AnchorSide, move trigger: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    let place = match side {
+        .Bottom => zrowui_ui.AnchoredPlacement.below(),
+        .Left => zrowui_ui.AnchoredPlacement.left(),
+        .Right => zrowui_ui.AnchoredPlacement.right(),
+        _ => zrowui_ui.AnchoredPlacement.above(),
+    }
+    trigger.tooltip(label, place.offset(8.0f32 * k.scale))
+}
+
+/// The inverted bubble and its timing. Give it to `AppSession.set_tooltip_look` at the start and when the theme changes.
+pub fn tooltip_look(k: Kit) -> zrowui_ui.TooltipLook {
+    let pad = zrowui_ui.Style.new().padding_xy(half(8.0f32 * k.scale), half(4.0f32 * k.scale)).max_width(280.0f32 * k.scale)
+    let look = zrowui_ui.TooltipLook.new(pad.background_color(k.theme.inverse).border_radius(k.popup_shape().bg).transition(tween(.Fast)),
+        text_style(k, .Caption, k.theme.inverse_text))
+    look.delay_ms = 200u32
+    look.warm_ms = 300u32
+    look
+}
+
+/// Triggers share the session's native tooltip bubble and warm window.
+pub fn tooltip_group<Msg>(k: Kit, move triggers: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(k.size.segment_pad), move triggers).with_role("group")
+}

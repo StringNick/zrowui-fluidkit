@@ -1,0 +1,309 @@
+namespace zrowui_fluidkit
+
+@derive(Eq, Show)
+pub enum MenuCursor { First, Last, Field, Item(str), Create }
+
+@derive(Eq, Show)
+pub enum MenuAction {
+    Open(MenuCursor), Close, Focus(MenuCursor), Query,
+    Pick(str), Branch(str), Remove(str), Create(str),
+    /// The pointer is on a row that opens a submenu.
+    Aim(str),
+    /// The submenu's box in the window. `MenuBranch` needs it for the safe triangle.
+    Place,
+    /// Text typed on a list: jumps to a row that starts with it.
+    Type,
+    /// The pointer came to, or left, a trigger or menu that opens on hover.
+    Enter, Leave,
+    /// The field of an open combobox lost the focus.
+    Blur,
+    /// Empties the value of a combobox.
+    Clear,
+}
+
+/// How long a choice stays visible in the open list before the list closes.
+pub const MENU_ACK_MS: u64 = 300u64
+pub const MENU_HOVER_OPEN_MS: u64 = 100u64
+pub const MENU_HOVER_CLOSE_MS: u64 = 150u64
+const MENU_TYPE_MS: u64 = 500u64
+
+@derive(Copy, Eq, Show)
+enum MenuWait { Nothing, Open, Close }
+
+pub struct MenuState {
+    pub open: bool
+    pub cursor: MenuCursor
+    pub query: str
+    /// The query was typed since the list opened, so a combobox shows it instead of its value.
+    pub typed: bool
+    /// Opened by hover. It closes when the pointer leaves, and a click keeps it.
+    pub peeked: bool
+    /// Open, but the keys still belong to the parent menu.
+    pub idle: bool
+    /// The least width the submenu got since it opened, 0 before its first layout.
+    room: f32
+    /// Grows when the field of a combobox has to take the focus back, after a press on a chip or a row.
+    grip: u32
+    regrip: bool
+    prefix: str
+    prefix_timer: KitTimer
+    wait: MenuWait
+    timer: KitTimer
+}
+
+pub fn MenuState.new() -> MenuState {
+    MenuState { open: false, cursor: .First, query: "", typed: false, peeked: false, idle: false, room: 0.0f32, grip: 0u32, regrip: false, prefix: "",
+        prefix_timer: KitTimer {}, wait: .Nothing, timer: KitTimer {} }
+}
+
+fn MenuState.reset(mut s: MenuState, open: bool, cursor: MenuCursor) {
+    let grip = s.grip
+    s = MenuState.new()
+    s.grip = grip
+    s.open = open
+    s.cursor = cursor.clone()
+}
+
+fn MenuState.hold_field(mut s: MenuState) { s.grip += 1u32; s.regrip = true }
+
+/// Handles navigation only. The owner decides whether a pick changes the value or closes the layer.
+pub fn MenuState.update(mut s: MenuState, action: MenuAction, value: str) {
+    match action {
+        .Open(cursor) => { s.reset(true, cursor); s.hold_field() }
+        .Pick(_) | .Remove(_) | .Create(_) | .Clear => { s.timer.stop(); s.hold_field() }
+        .Close => s.reset(false, .First)
+        .Focus(cursor) => { s.cursor = cursor.clone(); s.prefix = ""; s.idle = false }
+        .Aim(id) => { s.cursor = .Item(id.clone()); s.prefix = ""; s.idle = false }
+        .Query => { s.open = true; s.typed = true; s.query = value.clone(); s.cursor = .First; s.regrip = false; s.timer.stop() }
+        .Type => {
+            // Without a ticking host the text never expires. The view then falls back to its longest matching end.
+            if !value.is_empty() {
+                s.prefix = "${s.prefix}${menu_lower(value)}"
+                s.prefix_timer.start(MENU_TYPE_MS)
+                s.idle = false
+            }
+        }
+        .Enter => {
+            if s.open { if s.wait is .Close { s.timer.stop() } }
+            else if !(s.timer.is_running() && s.wait is .Open) { s.wait = .Open; s.timer.start(MENU_HOVER_OPEN_MS) }
+        }
+        .Leave => {
+            if s.open && s.peeked { s.wait = .Close; s.timer.start(MENU_HOVER_CLOSE_MS) }
+            else if !s.open { s.timer.stop() }
+        }
+        // A press on a row takes the focus first and picks after it, so the list waits a moment.
+        .Blur => { if s.open { s.wait = .Close; s.timer.start(MENU_HOVER_CLOSE_MS) } }
+        _ => {}
+    }
+}
+
+/// Call after a pick that changed a value: the check mark shows, then `tick` closes the list. Another pick starts
+/// the wait again, and closing the list by hand ends it.
+pub fn MenuState.settle(mut s: MenuState) {
+    s.wait = .Close
+    s.timer.start(MENU_ACK_MS)
+}
+
+/// True when the list opened or closed. Call it while `wants_tick`.
+pub fn MenuState.tick(mut s: MenuState, now_ms: u64) -> bool {
+    if s.prefix_timer.tick(now_ms) { s.prefix_timer.stop() }
+    if !s.timer.tick(now_ms) { return false }
+    let opening = s.wait is .Open
+    s.reset(opening, .Field)
+    s.peeked = opening
+    s.idle = opening
+    true
+}
+
+pub fn MenuState.wants_tick(s: MenuState) -> bool { s.timer.is_running() || s.prefix_timer.is_running() }
+
+pub struct MenuItem {
+    pub id: str
+    pub label: str
+    pub group: str
+    pub description: str
+    pub keywords: str
+    pub shortcut: str
+    pub icon: Option<IconName>
+    pub disabled: bool
+    pub checked: Option<bool>
+    pub destructive: bool
+    pub branch: bool
+    /// A checkbox row. Picking it leaves the menu open.
+    pub toggle: bool
+    /// Draws a line above this row.
+    pub separator: bool
+}
+
+pub fn MenuItem.new(id: str, label: str) -> MenuItem {
+    MenuItem { id: id.clone(), label: label.clone(), group: "", description: "", keywords: "", shortcut: "",
+        icon: .None, disabled: false, checked: .None, destructive: false, branch: false, toggle: false, separator: false }
+}
+
+pub fn MenuItem.with_icon(move i: MenuItem, name: IconName) -> MenuItem { i.icon = .Some(name); i }
+pub fn MenuItem.with_group(move i: MenuItem, group: str) -> MenuItem { i.group = group.clone(); i }
+pub fn MenuItem.with_description(move i: MenuItem, description: str) -> MenuItem { i.description = description.clone(); i }
+pub fn MenuItem.with_shortcut(move i: MenuItem, shortcut: str) -> MenuItem { i.shortcut = shortcut.clone(); i }
+pub fn MenuItem.with_checked(move i: MenuItem, on: bool) -> MenuItem { i.checked = .Some(on); i }
+pub fn MenuItem.with_disabled(move i: MenuItem, on: bool) -> MenuItem { i.disabled = on; i }
+pub fn MenuItem.with_branch(move i: MenuItem) -> MenuItem { i.branch = true; i }
+
+pub fn MenuItem.with_destructive(move i: MenuItem, on: bool) -> MenuItem { i.destructive = on; i }
+pub fn MenuItem.with_keywords(move i: MenuItem, words: str) -> MenuItem { i.keywords = words.clone(); i }
+pub fn MenuItem.with_separator(move i: MenuItem) -> MenuItem { i.separator = true; i }
+pub fn MenuItem.with_toggle(move i: MenuItem, on: bool) -> MenuItem { i.checked = .Some(on); i.toggle = true; i }
+
+pub struct MenuProps {
+    pub id: str
+    pub label: str
+    pub items: Vec<MenuItem>
+    pub state: MenuState
+    pub width: f32
+    pub disabled: bool
+    pub multiple: bool
+    pub creatable: bool
+    pub empty: str
+    pub placeholder: str
+    pub icon: Option<IconName>
+    /// The trigger of a menu opens it when the pointer rests on it.
+    pub open_on_hover: bool
+    pub invalid: bool
+    pub borderless: bool
+    /// Text for the end of a command menu's footer.
+    pub action: str
+    /// The row whose submenu is open. It stays lit while the pointer is in the submenu.
+    pub branch: str
+}
+
+pub fn MenuProps.new(id: str, label: str, move items: Vec<MenuItem>, state: MenuState) -> MenuProps {
+    MenuProps { id: id.clone(), label: label.clone(), items: move items, state: state.clone(), width: 224.0f32,
+        disabled: false, multiple: false, creatable: false, empty: "No matches", placeholder: label.clone(),
+        icon: .None, open_on_hover: false, invalid: false, borderless: false, action: "Open", branch: "" }
+}
+
+pub fn MenuProps.with_width(move p: MenuProps, width: f32) -> MenuProps { p.width = width; p }
+pub fn MenuProps.with_multiple(move p: MenuProps, on: bool) -> MenuProps { p.multiple = on; p }
+pub fn MenuProps.with_disabled(move p: MenuProps, on: bool) -> MenuProps { p.disabled = on; p }
+pub fn MenuProps.with_placeholder(move p: MenuProps, hint: str) -> MenuProps { p.placeholder = hint.clone(); p }
+pub fn MenuProps.with_empty(move p: MenuProps, message: str) -> MenuProps { p.empty = message.clone(); p }
+pub fn MenuProps.with_icon(move p: MenuProps, name: IconName) -> MenuProps { p.icon = .Some(name); p }
+pub fn MenuProps.with_open_on_hover(move p: MenuProps, on: bool) -> MenuProps { p.open_on_hover = on; p }
+pub fn MenuProps.with_invalid(move p: MenuProps, on: bool) -> MenuProps { p.invalid = on; p }
+pub fn MenuProps.with_borderless(move p: MenuProps, on: bool) -> MenuProps { p.borderless = on; p }
+pub fn MenuProps.with_branch(move p: MenuProps, b: MenuBranch) -> MenuProps { p.branch = if b.menu.open { b.id.clone() } else { "" }; p }
+pub fn MenuProps.with_action(move p: MenuProps, label: str) -> MenuProps { p.action = label.clone(); p }
+pub fn MenuProps.with_creatable(move p: MenuProps, on: bool) -> MenuProps { p.creatable = on; p }
+
+fn menu_lower(s: str) -> str {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        out.push(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn menu_matches(item: MenuItem, query: str) -> bool {
+    if query.is_empty() { return true }
+    let haystack = menu_lower("${item.label} ${item.description} ${item.keywords}")
+    for word in menu_lower(query).split(" ") {
+        if !word.is_empty() && !haystack.contains(word) { return false }
+    }
+    true
+}
+
+@derive(Copy, Eq)
+enum MenuMode { Inline, Popup, Search, Combo, Select, Command }
+
+struct MenuResults {
+    rows: Vec<u64>
+    stops: Vec<MenuCursor>
+    active: MenuCursor
+    create: bool
+}
+
+fn menu_results(p: MenuProps, mode: MenuMode) -> MenuResults {
+    let rows: Vec<u64> = []
+    let stops: Vec<MenuCursor> = []
+    let query = p.state.query.trim()
+    let create = mode == .Combo && p.creatable && !query.is_empty()
+    for i in 0u64..p.items.len() {
+        if create && menu_lower(p.items[i].label.trim()) == menu_lower(query) { create = false }
+        if !menu_matches(p.items[i], query) { continue }
+        rows.push(i)
+        if !p.items[i].disabled { stops.push(.Item(p.items[i].id.clone())) }
+    }
+    if create { stops.push(.Create) }
+    let has_field = mode == .Combo || mode == .Search
+    let active: MenuCursor = .Field
+    if !stops.is_empty() {
+        if p.state.cursor == .Last { active = stops[stops.len() - 1u64].clone() }
+        else if (has_field && p.state.cursor == .Field) || stops.contains(p.state.cursor) { active = p.state.cursor.clone() }
+        else { active = stops[0].clone() }
+    }
+    if !has_field && !p.state.prefix.is_empty() {
+        if menu_typed_row(p, rows, p.state.prefix) is .Some(i) { active = .Item(p.items[i].id.clone()) }
+    }
+    // A menu in the page lights a row only once somebody is in it.
+    let resting = mode == .Inline && p.state.cursor == .First && p.state.prefix.is_empty()
+    if !has_field && (p.state.idle || resting) { active = .Field }
+    if has_field { stops.push(.Field) }
+    MenuResults { rows: move rows, stops: move stops, active: move active, create: create }
+}
+
+/// The row for text typed on a list. One letter typed again and again walks the rows that start with it, and an old
+/// beginning that matches nothing is dropped.
+fn menu_typed_row(p: MenuProps, rows: Vec<u64>, typed: str) -> Option<u64> {
+    for from in 0u64..typed.len() {
+        if (typed.byte(from) & 0xc0u8) == 0x80u8 { continue }
+        let part = typed[from..typed.len()].clone()
+        let same = part.len() > 1u64
+        for i in 1u64..part.len() { if part.byte(i) != part.byte(0u64) { same = false } }
+        let found: Vec<u64> = []
+        let letter: Vec<u64> = []
+        for i in rows {
+            if p.items[i].disabled { continue }
+            let label = menu_lower(p.items[i].label)
+            if label.starts_with(part) { found.push(i) }
+            if same && label.starts_with(part[0u64..1u64]) { letter.push(i) }
+        }
+        if !found.is_empty() { return .Some(found[0]) }
+        if same && !letter.is_empty() { return .Some(letter[(part.len() - 1u64) % letter.len()]) }
+    }
+    .None
+}
+
+fn menu_step(r: MenuResults, reverse: bool) -> MenuCursor {
+    let n = r.stops.len()
+    if n == 0u64 { return .Field }
+    for i in 0u64..n {
+        if r.active == r.stops[i] {
+            let delta = if reverse { n - 1u64 } else { 1u64 }
+            return r.stops[(i + delta) % n].clone()
+        }
+    }
+    if reverse { r.stops[n - 1u64].clone() } else { r.stops[0].clone() }
+}
+
+fn menu_pick(item: MenuItem) -> MenuAction {
+    if item.branch { .Branch(item.id.clone()) } else { .Pick(item.id.clone()) }
+}
+
+fn menu_keys(move v: zrowui_ui.View<MenuAction>, p: MenuProps, r: MenuResults, editing: bool) -> zrowui_ui.View<MenuAction> {
+    let result = v.on_key("ArrowDown", .Focus(menu_step(r, false))).on_key("ArrowUp", .Focus(menu_step(r, true)))
+    if !editing {
+        let first = if r.stops.is_empty() { MenuCursor.First } else { r.stops[0].clone() }
+        result = result.on_key("Home", .Focus(move first)).on_key("End", .Focus(.Last))
+        result = result.on_text_input(.Type)
+    }
+    if r.active is .Item(id) {
+        for item in p.items {
+            if item.id != id || item.disabled { continue }
+            result = result.on_key("Enter", menu_pick(item))
+            if !editing { result = result.on_key("Space", menu_pick(item)) }
+            if item.branch { result = result.on_key("ArrowRight", menu_pick(item)) }
+            break
+        }
+    } else if r.active == .Create { result = result.on_key("Enter", .Create(p.state.query.trim())) }
+    result
+}

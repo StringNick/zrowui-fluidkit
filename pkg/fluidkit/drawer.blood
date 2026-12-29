@@ -1,0 +1,99 @@
+namespace zrowui_fluidkit
+
+pub struct DrawerProps {
+    pub id: str
+    pub width: f32
+    pub right: bool
+    pub open: bool
+    pub label: str
+    /// Around the content, at 100 % zoom. With 0 the content fills the drawer and scrolls by itself, so a sidebar keeps its footer at the bottom.
+    pub padding: f32
+}
+
+pub fn DrawerProps.new(id: str) -> DrawerProps { DrawerProps { id: id.clone(), width: 256.0f32, right: false, open: true, label: "Navigation", padding: 16.0f32 } }
+pub fn DrawerProps.with_label(move p: DrawerProps, label: str) -> DrawerProps { p.label = label.clone(); p }
+pub fn DrawerProps.with_width(move p: DrawerProps, width: f32) -> DrawerProps { p.width = width; p }
+pub fn DrawerProps.with_padding(move p: DrawerProps, padding: f32) -> DrawerProps { p.padding = padding; p }
+pub fn DrawerProps.with_right(move p: DrawerProps, on: bool) -> DrawerProps { p.right = on; p }
+
+@derive(Copy, Eq, Show)
+pub enum DrawerDragMsg { Down, Move, Up }
+
+const DRAWER_SLOP: f32 = 6.0f32
+const DRAWER_THROW: f32 = 12.0f32
+
+/// A sideways pull on the drawer. Up and down stay with the list inside.
+@derive(Copy, Eq, Show)
+pub struct DrawerDrag {
+    down: bool = false
+    x: f32 = 0.0f32
+    y: f32 = 0.0f32
+    on: bool = false
+    /// How far the drawer is pulled toward its edge.
+    pub pulled: f32 = 0.0f32
+    speed: f32 = 0.0f32
+}
+
+pub fn DrawerDrag.new() -> DrawerDrag { DrawerDrag {} }
+pub fn DrawerDrag.is_dragging(d: DrawerDrag) -> bool { d.on }
+
+/// True when the drawer should close: pulled past a third of its width, or thrown.
+pub fn DrawerDrag.update(mut d: DrawerDrag, msg: DrawerDragMsg, ev: zrowui_ui.UiEvent, p: DrawerProps) -> bool {
+    // The panel's own box knows the zoom.
+    let width = if ev.box_w > 0.0f32 { ev.box_w } else { p.width }
+    match msg {
+        .Down => { d = DrawerDrag { down: true, x: ev.x, y: ev.y }; false }
+        .Move => {
+            if !d.down { return false }
+            let (dx, dy) = (ev.x - d.x, ev.y - d.y)
+            if !d.on {
+                if std.f32.max(std.f32.abs(dx), std.f32.abs(dy)) < DRAWER_SLOP { return false }
+                if std.f32.abs(dy) >= std.f32.abs(dx) { d.down = false; return false }
+                d.on = true
+            }
+            let pulled = std.f32.clamp(if p.right { dx } else { -dx }, 0.0f32, width)
+            d.speed = pulled - d.pulled
+            d.pulled = pulled
+            false
+        }
+        .Up => {
+            let close = d.on && !ev.cancelled && (d.pulled > width / 3.0f32 || d.speed >= DRAWER_THROW)
+            d = DrawerDrag {}
+            close
+        }
+    }
+}
+
+fn drawer_panel<Msg>(k: Kit, p: DrawerProps, pulled: f32, held: bool, move content: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    let side = if p.right { 1.0f32 } else { -1.0f32 }
+    let raised = popup_kit(k)
+    let shadows = shadow_recipes(k.theme, 3u32)
+    let motion = if held { zrowui_engine.Transition.ease_out(0u16) } else { spring(.Moderate) }
+    let fill = zrowui_ui.Style.new().flex_grow(1.0f32).flex_shrink(1.0f32).flex_basis(0.0f32).min_height(0.0f32)
+    let inner = if p.padding <= 0.0f32 { content.merge_style(fill) } else {
+        scroll_area<Msg>(raised, ScrollAreaProps { fades: true, fade_reach: 24.0f32 }, fill.padding(p.padding * k.scale), [move content]).with_focusable(false)
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().background_color(raised.surface()).width(p.width * k.scale).max_width_pct(100.0f32).height_pct(100.0f32).min_height(0.0f32).flex_shrink(1.0f32)
+        .translate(side * pulled, 0.0f32), [move inner]).with_shadows(shadows.view_of())
+        .with_transition(motion.only(zrowui_engine.MOTION_LOOK)).with_enter(zrowui_engine.EnterMotion.still().from_offset(side * p.width * k.scale, 0.0f32).nested())
+        .with_focusable(true).autofocus()
+}
+
+fn drawer_layer<Msg>(k: Kit, p: DrawerProps, move panel: zrowui_ui.View<Msg>, move dismiss: Msg) -> zrowui_ui.View<Msg> {
+    overlay_modal<Msg>(k, p.id, p.label, overlay_inset().align_items(if p.right { .End } else { .Start }), move panel, move dismiss)
+}
+
+pub fn mobile_drawer<Msg: std.Clone>(k: Kit, p: DrawerProps, move content: zrowui_ui.View<Msg>, dismiss: Msg) -> zrowui_ui.View<Msg> {
+    if !p.open { return overlay_hidden<Msg>() }
+    drawer_layer<Msg>(k, p, drawer_panel<Msg>(k, p, 0.0f32, false, move content), dismiss.clone())
+}
+
+/// A drawer that follows a finger or the pointer. Close it when `DrawerDrag.update` returns true.
+pub fn mobile_drawer_drag<Msg: std.Clone>(
+    k: Kit, p: DrawerProps, drag: DrawerDrag, move content: zrowui_ui.View<Msg>, dismiss: Msg, send: fn(move DrawerDragMsg) -> Msg,
+) -> zrowui_ui.View<Msg> {
+    if !p.open { return overlay_hidden<Msg>() }
+    let panel = drawer_panel<Msg>(k, p, drag.pulled, drag.on, move content)
+        .on_pointer_down(send(.Down)).on_pointer_move(send(.Move)).on_pointer_up(send(.Up))
+    drawer_layer<Msg>(k, p, move panel, dismiss.clone())
+}

@@ -1,0 +1,373 @@
+// What the calendar and the date field hold, and how each action changes it.
+namespace zrowui_fluidkit
+
+/// What the body of the calendar offers.
+@derive(Copy, Eq, Show)
+pub enum DateChoice { Days, Months, Years }
+
+@derive(Copy, Eq, Show)
+pub enum DateAction {
+    Toggle,
+    Dismiss,
+    Previous,
+    Next,
+    MoveDays(i32),
+    ShiftMonthKeepDay(i32),
+    StartOfWeek,
+    EndOfWeek,
+    SelectFocused,
+    Focus(Date),
+    JumpToday,
+    /// Brings today into view without choosing it.
+    ShowToday,
+    Pick(Date),
+    Hover(Date),
+    Leave,
+    /// Gives up a range with one end.
+    CancelPick,
+    Clear,
+    Choose(DateChoice),
+    PickMonth(u32),
+    PickYear(u32),
+    Preset(u64),
+    HoverPreset(u64),
+}
+
+/// A named choice beside the calendar of a date field.
+pub struct DatePreset {
+    pub label: str
+    pub span: DateSpan
+}
+
+pub fn DatePreset.new(label: str, from: Date, to: Date) -> DatePreset {
+    DatePreset { label: label.clone(), span: DateSpan.new(from, to) }
+}
+
+pub struct DateNote {
+    pub date: Date
+    pub text: str
+}
+
+pub struct DatePicker {
+    pub id: str
+    /// Any day of the first month shown.
+    pub month: Date
+    /// The chosen day, or the last one chosen of a range. Read it when `has_value` holds.
+    pub selected: Date
+    pub focused: Date
+    pub today: Option<Date> = .None
+    pub open: bool = false
+    pub minimum: Option<Date> = .None
+    pub maximum: Option<Date> = .None
+    pub has_value: bool = true
+    pub range: bool = false
+    /// The complete range of a range calendar.
+    pub span: Option<DateSpan> = .None
+    /// The first end, while the second one is still to come.
+    pub picking: Option<Date> = .None
+    pub months: u32 = 1u32
+    pub stacked: bool = false
+    pub week_numbers: bool = false
+    pub sunday_first: bool = false
+    pub booked: Vec<DateSpan> = []
+    /// Mondays to Sundays that are never offered.
+    pub closed: [bool; 7] = [false; 7]
+    pub notes: Vec<DateNote> = []
+    pub presets: Vec<DatePreset> = []
+    pub cell: Option<f32> = .None
+    pub choosing: DateChoice = .Days
+    lit: Option<Date> = .None
+    lit_preset: Option<u64> = .None
+    by_key: bool = false
+}
+
+pub fn DatePicker.new(id: str, date: Date) -> DatePicker {
+    DatePicker { id: id.clone(), month: date, selected: date, focused: date }
+}
+
+/// Nothing chosen yet; the calendar opens at `near`.
+pub fn DatePicker.new_empty(id: str, near: Date) -> DatePicker {
+    let p = DatePicker.new(id, near)
+    p.has_value = false
+    p
+}
+
+pub fn DatePicker.new_range(id: str, from: Date, to: Date) -> DatePicker {
+    let span = DateSpan.new(from, to)
+    let p = DatePicker.new(id, span.from)
+    p.range = true
+    p.selected = span.to
+    p.span = .Some(span)
+    p
+}
+
+pub fn DatePicker.with_today(move p: DatePicker, today: Date) -> DatePicker { p.today = .Some(today); p }
+pub fn DatePicker.with_months(move p: DatePicker, months: u32) -> DatePicker { p.months = std.num.clamp(months, 1u32, 2u32); p }
+pub fn DatePicker.with_stacked(move p: DatePicker, on: bool) -> DatePicker { p.stacked = on; p }
+pub fn DatePicker.with_week_numbers(move p: DatePicker, on: bool) -> DatePicker { p.week_numbers = on; p }
+pub fn DatePicker.with_sunday_first(move p: DatePicker, on: bool) -> DatePicker { p.sunday_first = on; p }
+pub fn DatePicker.with_booked(move p: DatePicker, move booked: Vec<DateSpan>) -> DatePicker { p.booked = move booked; p }
+pub fn DatePicker.with_closed(move p: DatePicker, closed: [bool; 7]) -> DatePicker { p.closed = closed; p }
+pub fn DatePicker.with_notes(move p: DatePicker, move notes: Vec<DateNote>) -> DatePicker { p.notes = move notes; p }
+pub fn DatePicker.with_presets(move p: DatePicker, move presets: Vec<DatePreset>) -> DatePicker { p.presets = move presets; p }
+pub fn DatePicker.with_cell(move p: DatePicker, cell: f32) -> DatePicker { p.cell = .Some(cell); p }
+
+pub fn DatePicker.with_bounds(move p: DatePicker, minimum: Option<Date>, maximum: Option<Date>) -> DatePicker {
+    p.minimum = minimum
+    p.maximum = maximum
+    p
+}
+
+fn DatePicker.in_bounds(p: DatePicker, d: Date) -> bool { p.clamp_date(d) == d }
+
+pub fn DatePicker.is_booked(p: DatePicker, d: Date) -> bool {
+    for s in p.booked { if s.has(d) { return true } }
+    false
+}
+
+/// Whether the day can be chosen.
+pub fn DatePicker.allows(p: DatePicker, d: Date) -> bool {
+    p.in_bounds(d) && !p.closed[d.weekday().to_u64()] && !p.is_booked(d)
+}
+
+pub fn DatePicker.clamp_date(p: DatePicker, d: Date) -> Date {
+    let next = d
+    if p.minimum is .Some(start) { if next < start { next = start } }
+    if p.maximum is .Some(end) { if next > end { next = end } }
+    next
+}
+
+fn DatePicker.page(p: DatePicker) -> i32 {
+    match p.choosing { .Days => 1i32, .Months => 12i32, .Years => 144i32 }
+}
+
+/// The first of the twelve years offered at once.
+fn DatePicker.first_year(p: DatePicker) -> u32 { (p.month.year - 1u32) / 12u32 * 12u32 + 1u32 }
+
+pub fn DatePicker.can_previous(p: DatePicker) -> bool {
+    let .Some(start) = p.minimum else { return p.month.year > 1u32 || p.month.month > 1u32 }
+    match p.choosing {
+        .Days => p.month.month_start() > start,
+        .Months => p.month.year > start.year,
+        .Years => p.first_year() > start.year,
+    }
+}
+
+pub fn DatePicker.can_next(p: DatePicker) -> bool {
+    let .Some(end) = p.maximum else { return p.month.year < 9999u32 }
+    let last = p.month.shift_month(p.months.to_i32() - 1i32)
+    match p.choosing {
+        .Days => Date.new(last.year, last.month, 31u32) < end,
+        .Months => p.month.year < end.year,
+        .Years => p.first_year() + 11u32 < end.year,
+    }
+}
+
+/// Turns the pages only when `d` is not on them.
+fn DatePicker.reveal(mut p: DatePicker, d: Date) {
+    let last = p.month.shift_month(p.months.to_i32() - 1i32)
+    if p.months == 1u32 || d < p.month.month_start() { p.month = d }
+    else if d > Date.new(last.year, last.month, 31u32) { p.month = d.month_start().shift_month(1i32 - p.months.to_i32()) }
+}
+
+fn DatePicker.go(mut p: DatePicker, d: Date) {
+    p.focused = p.clamp_date(d)
+    p.reveal(p.focused)
+    p.lit = .Some(p.focused)
+    p.by_key = true
+}
+
+fn DatePicker.turn(mut p: DatePicker, delta: i32) {
+    p.month = p.clamp_date(p.month.shift_month(delta * p.page()))
+    p.focused = p.month
+    p.lit = .None
+}
+
+/// How far a range from `from` towards `to` gets before a day that cannot be chosen.
+pub fn DatePicker.reach(p: DatePicker, from: Date, to: Date) -> Date {
+    let at = from
+    let step = if to < from { -1i32 } else { 1i32 }
+    while at != to {
+        let next = at.shift_days(step)
+        if !p.allows(next) || next == at { break }
+        at = next
+    }
+    at
+}
+
+/// The range as it would be with the second end under the pointer or the keyboard.
+pub fn DatePicker.shown_span(p: DatePicker) -> Option<DateSpan> {
+    if !p.range { return .None }
+    let .Some(from) = p.picking else { return p.span }
+    .Some(DateSpan.new(from, p.reach(from, p.lit ?? from)))
+}
+
+fn DatePicker.settle(mut p: DatePicker, d: Date) {
+    p.selected = d
+    p.has_value = true
+    p.focused = d
+    p.reveal(d)
+    p.open = false
+    p.lit = .None
+}
+
+fn DatePicker.pick(mut p: DatePicker, d: Date) {
+    if !p.allows(d) { return }
+    if !p.range { p.settle(d); return }
+    if p.picking is .Some(from) {
+        if p.reach(from, d) == d {
+            p.span = .Some(DateSpan.new(from, d))
+            p.picking = .None
+            p.settle(d)
+            return
+        }
+    }
+    p.picking = .Some(d)
+    p.focused = d
+    p.reveal(d)
+    p.lit = .Some(d)
+}
+
+pub fn DatePicker.clear(mut p: DatePicker) {
+    p.has_value = false
+    p.span = .None
+    p.picking = .None
+}
+
+/// The current choice as the date field writes it, empty without one.
+pub fn DatePicker.text(p: DatePicker) -> str {
+    let now = p.today ?? p.selected
+    if p.range { return if p.span is .Some(s) { s.label(now.year) } else { "" } }
+    if p.has_value { p.selected.short_label(now.year) } else { "" }
+}
+
+fn DatePicker.reset_view(mut p: DatePicker) {
+    if p.has_value {
+        p.focused = p.selected
+        p.month = if p.span is .Some(s) { s.from } else { p.selected }
+    }
+    p.picking = .None
+    p.choosing = .Days
+    p.lit = .None
+    p.lit_preset = .None
+}
+
+pub fn DatePicker.update(mut p: DatePicker, action: DateAction) {
+    match action {
+        .Toggle => { p.open = !p.open; p.reset_view() }
+        .Dismiss => { p.open = false; p.reset_view() }
+        .Previous => if p.can_previous() { p.turn(-1i32) },
+        .Next => if p.can_next() { p.turn(1i32) },
+        .MoveDays(delta) => match p.choosing {
+            .Days => p.go(p.focused.shift_days(delta)),
+            // A step down is a row of three.
+            .Months => p.go(p.focused.shift_month(if delta % 7i32 == 0i32 { delta / 7i32 * 3i32 } else { delta })),
+            .Years => p.go(p.focused.shift_month(12i32 * (if delta % 7i32 == 0i32 { delta / 7i32 * 3i32 } else { delta }))),
+        },
+        .ShiftMonthKeepDay(delta) => p.go(p.focused.shift_month(delta * p.page())),
+        .StartOfWeek => p.go(p.focused.shift_days(-p.column(p.focused).to_i32())),
+        .EndOfWeek => p.go(p.focused.shift_days(6i32 - p.column(p.focused).to_i32())),
+        .SelectFocused => {
+            let at = p.focused
+            match p.choosing {
+                .Days => p.pick(at),
+                .Months => p.update(.PickMonth(at.month)),
+                .Years => p.update(.PickYear(at.year)),
+            }
+        }
+        .Focus(d) => if p.in_bounds(d) { p.focused = d; p.reveal(d) },
+        .JumpToday => if p.today is .Some(t) {
+            if p.allows(t) {
+                if p.range { p.span = .Some(DateSpan.new(t, t)); p.picking = .None }
+                p.settle(t)
+            }
+        },
+        .ShowToday => if p.today is .Some(t) { p.choosing = .Days; p.go(t); p.lit = .None },
+        .Pick(d) => { p.by_key = false; p.pick(d) }
+        .Hover(d) => { p.lit = .Some(d); p.by_key = false }
+        .Leave => { p.lit_preset = .None; if !p.by_key { p.lit = .None } }
+        .CancelPick => { p.picking = .None; p.lit = .None }
+        .Clear => p.clear(),
+        .Choose(c) => { p.choosing = if p.choosing == c { .Days } else { c }; p.focused = p.month; p.lit = .None }
+        .PickMonth(m) => { p.month = p.clamp_date(Date.new(p.month.year, m, p.month.day)); p.focused = p.month; p.choosing = .Days }
+        .PickYear(y) => { p.month = p.clamp_date(Date.new(y, p.month.month, p.month.day)); p.focused = p.month; p.choosing = .Months }
+        .Preset(i) => if i < p.presets.len() {
+            let s = p.presets[i].span
+            if p.range { p.span = .Some(s); p.picking = .None }
+            p.settle(if p.range { s.to } else { s.from })
+            p.month = s.from
+        },
+        .HoverPreset(i) => p.lit_preset = .Some(i),
+    }
+}
+
+/// The place of a day in its row.
+fn DatePicker.column(p: DatePicker, d: Date) -> u32 { (d.weekday() + (if p.sunday_first { 1u32 } else { 0u32 })) % 7u32 }
+
+fn DatePicker.weeks_of(p: DatePicker, month: Date) -> u32 {
+    (p.column(month.month_start()) + days_in_month(month.year, month.month) + 6u32) / 7u32
+}
+
+fn range_of(from: (u32, u32, u32), to: (u32, u32, u32)) -> Option<DateSpan> {
+    let (a, b, c) = from
+    let (x, y, z) = to
+    .Some(DateSpan.new(Date.new(a, b, c), Date.new(x, y, z)))
+}
+
+test "a range over the end of the year follows the pointer and the keyboard" {
+    let p = DatePicker.new_range("trip", Date.new(2026u32, 12u32, 3u32), Date.new(2026u32, 12u32, 5u32)).with_months(2u32)
+    p.update(.Pick(Date.new(2026u32, 12u32, 30u32)))
+    assert p.picking == .Some(Date.new(2026u32, 12u32, 30u32))
+    assert p.span == range_of((2026u32, 12u32, 3u32), (2026u32, 12u32, 5u32))
+    p.update(.Hover(Date.new(2027u32, 1u32, 4u32)))
+    assert p.shown_span() == range_of((2026u32, 12u32, 30u32), (2027u32, 1u32, 4u32))
+    assert p.month.month == 12u32
+    p.update(.MoveDays(7i32))
+    assert p.shown_span() == range_of((2026u32, 12u32, 30u32), (2027u32, 1u32, 6u32))
+    p.update(.SelectFocused)
+    assert p.picking.is_none() && p.span == range_of((2026u32, 12u32, 30u32), (2027u32, 1u32, 6u32))
+    // Backwards, and a cancelled pick that leaves the range as it was.
+    p.update(.Pick(Date.new(2027u32, 1u32, 2u32)))
+    p.update(.Hover(Date.new(2026u32, 12u32, 31u32)))
+    p.update(.CancelPick)
+    assert p.shown_span() == range_of((2026u32, 12u32, 30u32), (2027u32, 1u32, 6u32))
+    p.update(.Pick(Date.new(2027u32, 1u32, 2u32)))
+    p.update(.Pick(Date.new(2026u32, 12u32, 31u32)))
+    assert p.span == range_of((2026u32, 12u32, 31u32), (2027u32, 1u32, 2u32))
+}
+
+test "a range stops at a booked day and starts again behind it" {
+    let p = DatePicker.new_range("stay", Date.new(2026u32, 12u32, 1u32), Date.new(2026u32, 12u32, 2u32))
+        .with_booked([DateSpan.new(Date.new(2026u32, 12u32, 10u32), Date.new(2026u32, 12u32, 11u32))])
+    p.update(.Pick(Date.new(2026u32, 12u32, 10u32)))
+    assert p.picking.is_none()
+    p.update(.Pick(Date.new(2026u32, 12u32, 8u32)))
+    p.update(.Hover(Date.new(2026u32, 12u32, 14u32)))
+    assert p.shown_span() == range_of((2026u32, 12u32, 8u32), (2026u32, 12u32, 9u32))
+    p.update(.Pick(Date.new(2026u32, 12u32, 14u32)))
+    assert p.picking == .Some(Date.new(2026u32, 12u32, 14u32))
+    p.update(.MoveDays(-3i32))
+    assert p.focused == Date.new(2026u32, 12u32, 11u32) && !p.allows(p.focused)
+}
+
+test "weeks from Sunday, closed weekdays, months, years and presets" {
+    let day = Date.new(2026u32, 12u32, 29u32)
+    let p = DatePicker.new("plan", day).with_sunday_first(true).with_closed([false, false, false, false, false, true, true])
+    p.update(.StartOfWeek)
+    assert p.focused == Date.new(2026u32, 12u32, 27u32)
+    p.update(.SelectFocused)
+    assert p.selected == day
+    p.update(.Choose(.Years))
+    assert p.first_year() == 2017u32
+    p.update(.Next)
+    assert p.first_year() == 2029u32
+    p.update(.PickYear(2032u32))
+    p.update(.PickMonth(2u32))
+    assert p.choosing == .Days && p.month == Date.new(2032u32, 2u32, 27u32) && p.selected == day
+    p = p.with_presets([DatePreset.new("Kickoff", day, day)])
+    p.open = true
+    p.update(.Clear)
+    assert p.text().is_empty() && p.open
+    p.update(.Preset(0u64))
+    assert !p.open && p.has_value && p.text() == "Tue Dec 29"
+}

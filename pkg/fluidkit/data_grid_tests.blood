@@ -1,0 +1,263 @@
+namespace zrowui_fluidkit
+
+// The keyboard, the editors and the projection of the data table.
+
+fn grid_table() -> DataTable {
+    let t = DataTable.new([
+        TableColumn.new("title", "Title").with_sort().with_editor(.Text),
+        TableColumn.new("stage", "Stage").with_sort().with_editor(.Select(["Planned", "Active"])),
+        TableColumn.new("hours", "Hours").with_sort().with_editor(.Number),
+        TableColumn.new("due", "Due").with_sort().with_editor(.Date),
+        TableColumn.new("ready", "Ready").with_editor(.Checkbox),
+    ], [
+        DataRow.new("a", [.Text("Signs"), .Text("Active"), .Number(6.0f64), .Text("2027-01-31"), .Flag(true)]),
+        DataRow.new("b", [.Text("Prints"), .Text("Planned"), .Number(2.0f64), .Text("2026-12-18"), .Flag(false)]),
+        DataRow.new("c", [.Text("Guides"), .Text("Active"), .Number(2.0f64), .Text("2027-01-06"), .Flag(false)]),
+        DataRow.new("d", [.Text("Lights"), .Text("Planned"), .Number(6.0f64), .Text(""), .Flag(true)]),
+    ])
+    t.today = .Some(Date.new(2026u32, 12u32, 29u32))
+    t
+}
+
+fn send(mut t: DataTable, move msg: TableMsg) { update_data_table(mut t, move msg, zrowui_ui.UiEvent.empty()) }
+
+fn send_text(mut t: DataTable, move msg: TableMsg, value: str) {
+    let ev = zrowui_ui.UiEvent.empty()
+    ev.value = value.clone()
+    update_data_table(mut t, move msg, ev)
+}
+
+fn cursor_at(t: DataTable) -> str {
+    if t.cursor is .Some(c) { "${c.id}${c.column}" } else { "" }
+}
+
+fn row_order(t: DataTable) -> str {
+    let p = t.project()
+    std.text.join([t.rows[i].id.clone() for i in p.rows], "")
+}
+
+test "the cursor walks the cells, stops at the edges and skips hidden columns" {
+    let t = grid_table()
+    send(mut t, .FocusGrid)
+    assert cursor_at(t) == "a0"
+    send(mut t, .Move(-1i32, -1i32, false))
+    assert cursor_at(t) == "a0"
+    send(mut t, .Hide(1u64))
+    send(mut t, .Move(1i32, 1i32, false))
+    assert cursor_at(t) == "b2"
+    send(mut t, .Edge(true, false))
+    assert cursor_at(t) == "b4"
+    send(mut t, .NextCell(false))
+    assert cursor_at(t) == "c0"
+    send(mut t, .NextCell(true))
+    assert cursor_at(t) == "b4"
+    send(mut t, .Edge(true, true))
+    assert cursor_at(t) == "d4"
+    send(mut t, .NextCell(false))
+    assert cursor_at(t) == "d4"
+    send(mut t, .Move(0i32, -10i32, false))
+    assert cursor_at(t) == "a4"
+}
+
+test "the cursor follows the order on screen, not the order of the rows" {
+    let t = grid_table()
+    send(mut t, .Sort(0u64))
+    assert row_order(t) == "cdba"
+    send(mut t, .At("d", 0u64))
+    send(mut t, .Move(0i32, 1i32, false))
+    assert cursor_at(t) == "b0"
+}
+
+test "Shift and the arrows grow and shrink one run of rows" {
+    let t = grid_table()
+    send(mut t, .At("b", 0u64))
+    send(mut t, .Move(0i32, 1i32, true))
+    send(mut t, .Move(0i32, 1i32, true))
+    assert t.selected.len() == 3u64 && !t.selected.contains("a")
+    send(mut t, .Move(0i32, -1i32, true))
+    assert t.selected.len() == 2u64 && !t.selected.contains("d")
+    send(mut t, .Move(0i32, -1i32, true))
+    send(mut t, .Move(0i32, -1i32, true))
+    assert t.selected.len() == 2u64 && t.selected.contains("a") && t.selected.contains("b")
+    send(mut t, .Escape)
+    assert t.selected.is_empty() && cursor_at(t) == "a0"
+    send(mut t, .Escape)
+    assert t.cursor.is_none()
+}
+
+test "typing over a cell replaces it, Enter goes down and Escape keeps the old value" {
+    let t = grid_table()
+    send(mut t, .At("a", 0u64))
+    send_text(mut t, .Type, "M")
+    send_text(mut t, .Draft, "Map")
+    send(mut t, .CommitMove(0i32, 1i32))
+    assert cell_text(t.rows[0].cells[0]) == "Map" && cursor_at(t) == "b0" && t.editing.is_none()
+    send(mut t, .OpenCell)
+    send_text(mut t, .Draft, "Gone")
+    send(mut t, .Cancel)
+    assert cell_text(t.rows[1].cells[0]) == "Prints" && t.editing.is_none()
+    send(mut t, .At("a", 1u64))
+    send_text(mut t, .Type, "x")
+    assert t.editing.is_none()
+}
+
+test "Tab after the field has given its draft still goes on, and a wrong draft stays open" {
+    let t = grid_table()
+    send(mut t, .Edit("a", 2u64))
+    send_text(mut t, .Draft, "7.5")
+    send(mut t, .Blurred("a", 2u64))
+    assert t.editing.is_none()
+    send(mut t, .CommitMove(1i32, 0i32))
+    assert cursor_at(t) == "a3" && cell_text(t.rows[0].cells[2]) == "7.5"
+    send(mut t, .Edit("a", 2u64))
+    send_text(mut t, .Draft, "many")
+    send(mut t, .CommitMove(1i32, 0i32))
+    assert t.editing.is_some() && cursor_at(t) == "a2" && cell_text(t.rows[0].cells[2]) == "7.5"
+}
+
+test "dates can be typed short or walked with the arrows over the end of a month" {
+    let t = grid_table()
+    send(mut t, .Edit("a", 3u64))
+    send(mut t, .Calendar(.MoveDays(7i32)))
+    send(mut t, .Commit)
+    assert cell_text(t.rows[0].cells[3]) == "2027-02-07"
+    send(mut t, .Edit("d", 3u64))
+    send_text(mut t, .Draft, "Feb 29 2028")
+    send(mut t, .Commit)
+    assert cell_text(t.rows[3].cells[3]) == "2028-02-29"
+    send(mut t, .Edit("d", 3u64))
+    send_text(mut t, .Draft, "Feb 30 2028")
+    send(mut t, .Commit)
+    assert t.editing.is_some()
+}
+
+test "checkboxes flip in place and lists take only their own options" {
+    let t = grid_table()
+    send(mut t, .At("b", 4u64))
+    send(mut t, .OpenCell)
+    assert cell_text(t.rows[1].cells[4]) == "Yes" && t.editing.is_none()
+    send(mut t, .At("b", 1u64))
+    send(mut t, .OpenCell)
+    assert t.menu == .Cell
+    send(mut t, .Menu(.Pick("Active")))
+    assert cell_text(t.rows[1].cells[1]) == "Active" && t.menu == .Closed && t.editing.is_none()
+    assert data_edit_value(t.columns[1].editor, "Lost").is_none()
+}
+
+test "rows that sort equal keep their order both ways, and a second column decides between them" {
+    let t = grid_table()
+    send(mut t, .Sort(2u64))
+    assert row_order(t) == "bcad"
+    send(mut t, .Sort(2u64))
+    assert row_order(t) == "adbc"
+    let ev = zrowui_ui.UiEvent.empty()
+    ev.shift = true
+    update_data_table(mut t, .Sort(0u64), ev)
+    assert row_order(t) == "dacb"
+    update_data_table(mut t, .Sort(0u64), ev)
+    assert row_order(t) == "adbc"
+    send(mut t, .Sort(0u64))
+    assert t.view.then_by.is_empty() && row_order(t) == "cdba"
+}
+
+test "filters follow the type of the column and leave the sort alone" {
+    let t = grid_table()
+    send(mut t, .Sort(0u64))
+    send(mut t, .OpenMenu(.AddFilter))
+    send(mut t, .Menu(.Pick("1")))
+    assert t.filtering == .Some(1u64) && !t.has_active_filters()
+    send(mut t, .ToggleOption(1u64, "Active"))
+    assert row_order(t) == "ca"
+    send(mut t, .OpenRule(1u64))
+    send(mut t, .Menu(.Pick("1")))
+    assert row_order(t) == "db"
+    send(mut t, .ClearFilters)
+    assert row_order(t) == "cdba"
+    send(mut t, .EditFilter(.Some(2u64)))
+    send_text(mut t, .FilterBound(false), "3")
+    assert row_order(t) == "da"
+    send(mut t, .EditFilter(.Some(3u64)))
+    send_text(mut t, .FilterDay(false), "Jan 1 2027")
+    assert row_order(t) == "a"
+    send(mut t, .Filter(3u64, .Any))
+    send(mut t, .Filter(2u64, .Any))
+    send(mut t, .EditFilter(.Some(0u64)))
+    send(mut t, .EditFilter(.None))
+    assert t.view.filters[0] is .Any
+}
+
+test "a column menu pins, moves and hides, and pages keep the first row in sight" {
+    let t = grid_table()
+    send(mut t, .OpenMenu(.Column(1u64)))
+    send(mut t, .Menu(.Pick("pin")))
+    assert t.view.pinned == 2u64 && t.menu == .Closed
+    send(mut t, .OpenMenu(.Column(1u64)))
+    send(mut t, .Menu(.Pick("left")))
+    assert t.visible_columns()[0] == 1u64
+    send(mut t, .OpenMenu(.Column(1u64)))
+    send(mut t, .Menu(.Pick("hide")))
+    assert !t.visible_columns().contains(1u64)
+    t.page_size = 1u64
+    send(mut t, .Page(3u64))
+    send(mut t, .PageSize(2u64))
+    assert t.project().index == 1u64
+}
+
+test "a column resizes from the width it had, never below the least" {
+    let t = grid_table()
+    let ev = zrowui_ui.UiEvent.empty()
+    ev.box_w = 120.0f32
+    update_data_table(mut t, .Measured(0u64), ev)
+    ev.x = 300.0f32
+    update_data_table(mut t, .ResizeStart(0u64), ev)
+    ev.x = 340.0f32
+    update_data_table(mut t, .ResizeDrag, ev)
+    assert t.view.widths[0] == 160.0f32
+    ev.x = 0.0f32
+    update_data_table(mut t, .ResizeDrag, ev)
+    assert t.view.widths[0] == 64.0f32
+    update_data_table(mut t, .ResizeEnd, ev)
+    ev.x = 900.0f32
+    update_data_table(mut t, .ResizeDrag, ev)
+    assert t.view.widths[0] == 64.0f32
+}
+
+test "the kept projection of a long table never lags behind" {
+    let t = DataTable.new([TableColumn.new("n", "Number").with_sort().with_editor(.Number)],
+        [DataRow.new("r$i", [.Number(((i * 37u64) % 500u64).to_f64())]) for i in 0u64..500u64]).with_fill(300.0f32)
+    let steps: Vec<TableMsg> = [.Sort(0u64), .Highlight("r3"), .Select("r3"), .Sort(0u64), .Select("r9"), .Filter(0u64, .Number(.Some(100.0f64), .None)),
+        .Select("r3"), .Edit("r9", 0u64), .Pick("5"), .All, .ClearSelection, .ClearFilters]
+    for step in move steps {
+        send(mut t, move step)
+        let kept = t.project()
+        let fresh = t.compute()
+        assert t.is_remembered()
+        assert kept.rows.len() == fresh.rows.len() && kept.checked == fresh.checked
+        for i in 0u64..kept.rows.len() { assert kept.rows[i] == fresh.rows[i] }
+    }
+    t.rows[0].cells[0] = .Number(-1.0f64)
+    t.touch()
+    assert t.project().rows[499] == 0u64
+}
+
+test "only the rows in sight are built" {
+    let t = DataTable.new([TableColumn.new("n", "Number")], [DataRow.new("r$i", [.Number(i.to_f64())]) for i in 0u64..10_000u64]).with_fill(400.0f32)
+    let (a, b) = table_window(t, 10_000u64, 37.0f32)
+    assert a == 0u64 && b < 40u64
+    t.scroll = (0.0f32, 185_000.0f32)
+    let (c, d) = table_window(t, 10_000u64, 37.0f32)
+    assert c <= 5_000u64 && c > 4_980u64 && d >= 5_011u64 && d < 5_030u64
+    // A filter can leave the scroll far beyond the end.
+    let (e, f) = table_window(t, 5u64, 37.0f32)
+    assert e == 0u64 && f == 5u64
+}
+
+test "numbers and dates are shown for reading and edited plain" {
+    let money = TableColumn.new("m", "Total").with_number("$$", 2u32, "").with_padded_decimals()
+    assert cell_shown(money, .Number(1234567.5f64)) == "$$1,234,567.50"
+    assert cell_shown(money, .Number(-1234.0f64)) == "-$$1,234.00"
+    assert cell_shown(TableColumn.new("h", "Hours").with_number("", 1u32, " h"), .Number(6.0f64)) == "6 h"
+    assert cell_text(.Number(6.0f64)) == "6" && cell_text(.Number(6.25f64)) == "6.25"
+    let due = TableColumn.new("d", "Due").with_editor(.Date)
+    assert cell_shown(due, .Text("2028-02-29")) == "Feb 29, 2028" && cell_shown(due, .Text("soon")) == "soon"
+}

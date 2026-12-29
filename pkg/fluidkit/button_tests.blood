@@ -1,0 +1,99 @@
+namespace zrowui_fluidkit
+
+test "loading suppresses activation" {
+    let k = Kit.light()
+    let p = ButtonProps.new("Save")
+    let ready = button<u32>(k, p, 7u32)
+    assert ready.nodes[0].handler_msg(.Click) == .Some(7u32)
+    let busy = button<u32>(k, p.with_loading(true), 7u32)
+    assert !busy.nodes[0].has_handler(.Click)
+}
+
+test "modifier chords retain sans glyphs" {
+    assert is_mono_key("Page Up")
+    assert !is_mono_key("⌘K")
+    assert is_symbol_key("⌘")
+}
+
+test "a shortcut reads as symbols on a Mac and as words elsewhere" {
+    assert std.text.join(shortcut_caps("mod+shift+p", true), " ") == "⌘ ⇧ P"
+    assert std.text.join(shortcut_caps("mod+shift+p", false), " ") == "Ctrl Shift P"
+    assert std.text.join(shortcut_caps("mod++", true), " ") == "⌘ +"
+    assert std.text.join(shortcut_caps("+", true), " ") == "+"
+}
+
+test "a disabled button and a disabled tool do nothing" {
+    let k = Kit.dark()
+    assert !button<u32>(k, ButtonProps.new("Save").with_disabled(true), 7u32).nodes[0].has_handler(.Click)
+    let p = ToolbarProps.new<u32>("bar", "Bar")
+    let on = ToolItem.toggle<u32>("bold", "Bold", .Bold, true, 7u32)
+    assert tool_view<u32>(k, p, on).nodes[0].has_handler(.Click)
+    assert !tool_view<u32>(k, p, on.with_disabled(true)).nodes[0].has_handler(.Click)
+}
+
+test "toasts leave in their own time and wait under the pointer" {
+    let q = ToastQueue.new()
+    assert !q.wants_tick()
+    let saved = q.push(Toast.new("Saved"))
+    let moved = q.push(Toast.new("Moved").with_action("Undo"))
+    assert !q.tick(5000u64)
+    assert !q.tick(6900u64)
+    let _ = q.update(.Hold)
+    assert !q.tick(60000u64) && q.toasts.len() == 2u64
+    let _ = q.update(.Release)
+    assert q.tick(60100u64)
+    assert q.toasts.len() == 1u64 && q.toasts[0].id == moved
+    assert q.take(saved).is_none()
+    assert q.tick(66000u64) && !q.wants_tick()
+}
+
+test "undo gives the toast back once" {
+    let q = ToastQueue.new()
+    let id = q.push(Toast.new("Moved").with_action("Undo"))
+    let .Some(t) = q.update(.Act(id)) else { assert false; return }
+    assert t.message == "Moved"
+    assert q.update(.Act(id)).is_none()
+}
+
+test "a new toast after an idle queue gets its whole time, and the oldest makes room" {
+    let q = ToastQueue.new()
+    let first = q.push(Toast.new("One"))
+    let _ = q.tick(100u64)
+    q.dismiss(first)
+    let _ = q.push(Toast.new("Two"))
+    assert !q.tick(90000u64) && q.toasts.len() == 1u64
+    for _ in 0u32..5u32 { let _ = q.push(Toast.new("More")) }
+    assert q.toasts.len() == q.limit
+}
+
+test "a trail folds from its second step and keeps the first and the page" {
+    let s = BreadcrumbState.new()
+    let ids: Vec<str> = ["a", "b", "c", "d", "e"]
+    assert s.folded(ids) == 0u64
+    let ev = zrowui_ui.UiEvent.of(.Layout)
+    ev.box_w = 100.0f32
+    for i in 0u64..5u64 { let _ = s.update(.Step(ids[i].clone()), ev) }
+    ev.box_w = 500.0f32
+    let _ = s.update(.Trail, ev)
+    assert s.folded(ids) == 0u64
+    // One step less leaves room for the button, two are not needed.
+    ev.box_w = 450.0f32
+    let _ = s.update(.Trail, ev)
+    assert s.folded(ids) == 1u64
+    ev.box_w = 60.0f32
+    let _ = s.update(.Trail, ev)
+    // The parent goes too before the page is cut.
+    assert s.folded(ids) == 3u64
+    assert s.folded(["a", "b", "c"]) == 1u64
+    assert s.folded(["a", "b"]) == 0u64
+    s.unfolded = true
+    assert s.folded(ids) == 0u64
+    assert BreadcrumbState.new().with_max(4u64).folded(ids) == 1u64
+}
+
+test "picking a hidden step closes its menu and names the step" {
+    let s = BreadcrumbState.new()
+    let ev = zrowui_ui.UiEvent.of(.Click)
+    assert s.update(.More, ev).is_none() && s.menu.open
+    assert s.update(.Menu(.Pick("b")), ev) == .Some("b") && !s.menu.open
+}

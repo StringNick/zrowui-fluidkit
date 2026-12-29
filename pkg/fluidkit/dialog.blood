@@ -1,0 +1,116 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum DialogSize { Small, Large, ExtraLarge }
+
+/// Width at 100 % zoom. A compact kit gets narrower dialogs.
+pub fn dialog_width(k: Kit, size: DialogSize) -> f32 {
+    let compact = k.size.variant is .Compact
+    match size {
+        .Small => if compact { 360.0f32 } else { 400.0f32 },
+        .Large => if compact { 480.0f32 } else { 540.0f32 },
+        .ExtraLarge => if compact { 800.0f32 } else { 880.0f32 },
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum DialogPosition { Center, Top }
+
+pub struct DialogProps {
+    pub id: str
+    pub title: str
+    pub description: str
+    /// Zero takes the width of `size`.
+    pub width: f32
+    pub size: DialogSize
+    pub position: DialogPosition
+    pub open: bool
+    /// Off for a question that needs one of its own answers. Escape still dismisses.
+    pub closable: bool
+}
+
+pub fn DialogProps.new(id: str, title: str) -> DialogProps {
+    DialogProps { id: id.clone(), title: title.clone(), description: "", width: 0.0f32, size: .Small, position: .Center, open: true, closable: true }
+}
+pub fn DialogProps.with_description(move p: DialogProps, description: str) -> DialogProps { p.description = description.clone(); p }
+pub fn DialogProps.with_size(move p: DialogProps, size: DialogSize) -> DialogProps { p.size = size; p }
+pub fn DialogProps.with_width(move p: DialogProps, width: f32) -> DialogProps { p.width = width; p }
+pub fn DialogProps.with_position(move p: DialogProps, position: DialogPosition) -> DialogProps { p.position = position; p }
+pub fn DialogProps.with_open(move p: DialogProps, on: bool) -> DialogProps { p.open = on; p }
+pub fn DialogProps.with_closable(move p: DialogProps, on: bool) -> DialogProps { p.closable = on; p }
+
+/// The kit for what stands in a dialog of `k`: four levels up. Popups opened from it rise from there.
+pub fn dialog_kit(k: Kit) -> Kit { k.above(4u32) }
+
+fn dialog_panel<Msg>(k: Kit, p: DialogProps, move children: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    // The panel takes the focus, so keys do not reach the page behind it. A field with `autofocus` in the body goes first.
+    let raised = dialog_kit(k)
+    let shadows = shadow_recipes(k.theme, raised.level)
+    let width = if p.width > 0.0f32 { p.width } else { dialog_width(k, p.size) }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().background_color(raised.surface()).border_radius(k.shape.container).width(width * k.scale)
+        .max_width_pct(100.0f32).max_height_pct(100.0f32).min_height(0.0f32).clip(true), move children).with_shadows(shadows.view_of())
+        .with_transition(spring(.Slow).only(zrowui_engine.MOTION_LOOK)).with_enter(zrowui_engine.EnterMotion.fade().from_scale(0.97f32).nested())
+        .with_focusable(true).autofocus()
+}
+
+fn dialog_close<Msg: std.Clone>(k: Kit, p: DialogProps, dismiss: Msg) -> zrowui_ui.View<Msg> {
+    let at = 12.0f32 * k.scale
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).top(at).right(at).z_index(1i32), [
+        icon_button<Msg>(dialog_kit(k), "Close", .X, .Default, dismiss).with_test_id("${p.id}-close"),
+    ]).with_key("close")
+}
+
+fn dialog_layer<Msg>(k: Kit, p: DialogProps, move panel: zrowui_ui.View<Msg>, move dismiss: Msg) -> zrowui_ui.View<Msg> {
+    let layout = overlay_inset().align_items(.Center).padding(16.0f32)
+    let place = if p.position is .Top { layout.justify_content(.Start).padding_top(96.0f32) } else { layout.justify_content(.Center) }
+    overlay_modal<Msg>(k, p.id, p.title, place, move panel, move dismiss)
+}
+
+pub fn dialog<Msg: std.Clone>(k: Kit, p: DialogProps, move body: zrowui_ui.View<Msg>, dismiss: Msg) -> zrowui_ui.View<Msg> {
+    dialog_with_footer<Msg>(k, p, move body, [], dismiss)
+}
+
+/// The title and the footer stay in place, only the body between them scrolls. The footer lines up at the right edge.
+pub fn dialog_with_footer<Msg: std.Clone>(
+    k: Kit, p: DialogProps, move body: zrowui_ui.View<Msg>, move footer: Vec<zrowui_ui.View<Msg>>, dismiss: Msg,
+) -> zrowui_ui.View<Msg> {
+    if !p.open { return overlay_hidden<Msg>() }
+    let raised = dialog_kit(k)
+    let pad = 24.0f32 * k.scale
+    let head = zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(6.0f32 * k.scale).flex_shrink(0.0f32)
+        .padding_tblr(pad, if p.closable { 48.0f32 * k.scale } else { pad }, 16.0f32 * k.scale, pad), [
+        text<Msg>(raised, p.title, .Title, k.theme.foreground).with_role("heading").with_ax_label(p.title),
+    ])
+    if !p.description.is_empty() { head = head.child(text<Msg>(raised, p.description, .Body, k.theme.muted_foreground)) }
+    let bare = footer.is_empty()
+    let scroll = scroll_area<Msg>(raised, ScrollAreaProps { fades: true, fade_reach: 24.0f32 }, zrowui_ui.Style.new().flex_shrink(1.0f32)
+        .padding_tblr(0.0f32, pad, if bare { pad } else { 0.0f32 }, pad), [move body]).with_test_id("${p.id}-body").with_focusable(false)
+    let kids: Vec<zrowui_ui.View<Msg>> = [move head, move scroll]
+    if !bare {
+        kids.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(8.0f32 * k.scale).justify_content(.End).align_items(.Center).flex_wrap(.Wrap).flex_shrink(0.0f32).padding(pad), move footer)
+            .with_test_id("${p.id}-footer"))
+    }
+    if p.closable { kids.push(dialog_close<Msg>(k, p, dismiss)) }
+    dialog_layer<Msg>(k, p, dialog_panel<Msg>(k, p, move kids), dismiss.clone())
+}
+
+/// A settings window: the sections at the left, the open one scrolls at the right. On a narrow screen the sidebar goes on
+/// top, so give it a `nav_menu` with `hide_below(640)` and a `select` with `hide_from(640)`.
+pub fn dialog_sidebar<Msg: std.Clone>(k: Kit, p: DialogProps, move sidebar: zrowui_ui.View<Msg>, move content: zrowui_ui.View<Msg>, dismiss: Msg) -> zrowui_ui.View<Msg> {
+    if !p.open { return overlay_hidden<Msg>() }
+    let wide = p.clone()
+    wide.size = .ExtraLarge
+    let raised = dialog_kit(k)
+    let pad = 24.0f32 * k.scale
+    let side = zrowui_ui.col<Msg>(zrowui_ui.Style.new().width(208.0f32 * k.scale).flex_shrink(0.0f32).gap(12.0f32 * k.scale).padding(12.0f32 * k.scale)
+        .background_color(alpha_f(k.theme.foreground, 0.03f32)), [
+        text<Msg>(raised, p.title, .Title, k.theme.foreground).with_role("heading").with_ax_label(p.title)
+            .merge_style(zrowui_ui.Style.new().padding_xy(k.size.px, 8.0f32 * k.scale)),
+        move sidebar,
+    ]).below(640.0f32, zrowui_ui.Style.new().width_pct(100.0f32).background_color(zrowui_ui.transparent()).padding_tblr(12.0f32 * k.scale, pad, 8.0f32 * k.scale, 12.0f32 * k.scale))
+    let main = scroll_area<Msg>(raised, ScrollAreaProps { fades: true, fade_reach: 24.0f32 }, zrowui_ui.Style.new().flex_grow(1.0f32).flex_shrink(1.0f32)
+        .flex_basis(0.0f32).padding(pad), [move content]).with_test_id("${p.id}-body").with_focusable(false)
+    let body = zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(640.0f32 * k.scale).flex_shrink(1.0f32).min_height(0.0f32), [move side, move main])
+        .below(640.0f32, zrowui_ui.Style.new().flex_col())
+    dialog_layer<Msg>(k, wide, dialog_panel<Msg>(k, wide, [move body, dialog_close<Msg>(k, p, dismiss)]), dismiss.clone())
+}

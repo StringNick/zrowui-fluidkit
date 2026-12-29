@@ -1,0 +1,237 @@
+namespace zrowui_fluidkit
+
+pub struct SwitchProps {
+    pub id: str
+    pub label: str
+    pub checked: bool
+    pub disabled: bool
+    pub hide_label: bool
+    pub pressed: bool
+    pub drag_active: bool
+    pub drag_start_checked: bool
+    pub drag_origin_x: f32
+    pub drag_progress: Option<f32>
+    pub did_drag: bool
+    /// How far the thumb goes, measured on the track.
+    travel: f32
+}
+
+pub fn SwitchProps.new(label: str, checked: bool) -> SwitchProps {
+    SwitchProps {
+        id: "",
+        label: label.clone(),
+        checked: checked,
+        disabled: false,
+        hide_label: false,
+        pressed: false,
+        drag_active: false,
+        drag_start_checked: checked,
+        drag_origin_x: 0.0f32,
+        drag_progress: .None,
+        did_drag: false,
+        travel: 0.0f32,
+    }
+}
+
+pub fn SwitchProps.with_id(move p: SwitchProps, id: str) -> SwitchProps {
+    p.id = id.clone()
+    p
+}
+
+pub fn SwitchProps.with_disabled(move p: SwitchProps, disabled: bool) -> SwitchProps {
+    p.disabled = disabled
+    if disabled {
+        p.pressed = false
+        p.drag_active = false
+        p.drag_progress = .None
+        p.did_drag = false
+    }
+    p
+}
+
+pub fn SwitchProps.with_hide_label(move p: SwitchProps, hide: bool) -> SwitchProps {
+    p.hide_label = hide
+    p
+}
+
+pub fn SwitchProps.is_dragging(p: SwitchProps) -> bool { p.drag_active }
+
+fn switch_abs(x: f32) -> f32 {
+    if x < 0.0f32 { -x } else { x }
+}
+
+pub fn SwitchProps.update(mut p: SwitchProps, ev: zrowui_ui.UiEvent) {
+    if p.disabled {
+        p.pressed = false
+        p.drag_active = false
+        p.drag_progress = .None
+        p.did_drag = false
+        return
+    }
+    if ev.cancelled {
+        p.pressed = false
+        p.drag_active = false
+        p.drag_progress = .None
+        p.did_drag = false
+        return
+    }
+    if ev.kind is .Layout {
+        p.travel = std.f32.max(ev.box_w - ev.box_h, 0.0f32)
+        return
+    }
+    if ev.kind is .PointerDown {
+        p.did_drag = false
+        p.pressed = true
+        p.drag_active = false
+        p.drag_start_checked = p.checked
+        p.drag_origin_x = ev.local_x
+        p.drag_progress = .None
+        return
+    }
+    if ev.kind is .PointerMove {
+        if !p.pressed || !std.f32.is_finite(ev.local_x) { return }
+        let dx = ev.local_x - p.drag_origin_x
+        if !p.drag_active {
+            if switch_abs(dx) < 2.0f32 { return }
+            p.drag_active = true
+        }
+        if ev.box_w <= 0.0f32 || !std.f32.is_finite(ev.box_w) { return }
+        let travel = if p.travel > 0.0f32 { p.travel } else if ev.box_h > 0.0f32 && ev.box_w > ev.box_h {
+            ev.box_w - ev.box_h
+        } else {
+            ev.box_w
+        }
+        let start_p = if p.drag_start_checked { 1.0f32 } else { 0.0f32 }
+        p.drag_progress = .Some(std.f32.clamp(start_p + dx / travel, 0.0f32, 1.0f32))
+        return
+    }
+    if ev.kind is .PointerUp {
+        if !p.pressed { return }
+        if p.drag_active {
+            let start_p = if p.drag_start_checked { 1.0f32 } else { 0.0f32 }
+            let final_p = p.drag_progress ?? start_p
+            p.checked = final_p >= 0.5f32
+            p.did_drag = true
+        }
+        p.pressed = false
+        p.drag_active = false
+        p.drag_progress = .None
+        return
+    }
+    if ev.kind is .Click {
+        if p.did_drag {
+            p.did_drag = false
+            return
+        }
+        p.checked = !p.checked
+        return
+    }
+    if ev.kind is .Chord || ev.kind is .KeyDown {
+        p.pressed = false
+        p.drag_active = false
+        p.drag_progress = .None
+        p.did_drag = false
+        match ev.key {
+            " " | "Space" | "Enter" => { p.checked = !p.checked }
+            "ArrowRight" => { p.checked = true }
+            "ArrowLeft" => { p.checked = false }
+            _ => {}
+        }
+    }
+}
+
+fn switch_view<Msg>(
+    k: Kit,
+    p: SwitchProps,
+    move track: zrowui_ui.View<Msg>,
+    label_ink: zrowui_core_tree.Color,
+) -> zrowui_ui.View<Msg> {
+    let kids: Vec<zrowui_ui.View<Msg>> = [move track]
+    if !p.hide_label {
+        kids.push(text<Msg>(k, p.label, .Body, label_ink)
+            .when_group("toggle", .Hovered, zrowui_ui.Style.new().color(if p.disabled { label_ink } else { k.theme.foreground })).with_transition(tween(.Fast)))
+    }
+    let v = zrowui_ui.row<Msg>(
+        zrowui_ui.Style.new().min_height(k.size.control).gap(k.size.gap).align_items(.Center).align_self(.Start),
+        move kids,
+    ).group("toggle").with_ax_label(p.label).with_state(.Checked, p.checked)
+        .with_ax_role(zrowui_core_ax.role_id_from_name("switch").to_u16())
+    if !p.id.is_empty() { v = v.with_test_id(p.id) }
+    v
+}
+
+fn build_switch_track<Msg>(k: Kit, p: SwitchProps) -> zrowui_ui.View<Msg> {
+    let compact = k.size.variant is .Compact
+    let w = k.scale * (if compact { 28.0f32 } else { 34.0f32 })
+    let h = k.scale * (if compact { 16.0f32 } else { 20.0f32 })
+    let inset = 2.0f32 * k.scale
+    let d = h - 4.0f32 * k.scale
+    let travel = w - h
+    let progress = p.drag_progress ?? (if p.checked { 1.0f32 } else { 0.0f32 })
+    let x = travel * std.f32.clamp(progress, 0.0f32, 1.0f32)
+    let hover_extra = 2.0f32 * k.scale
+    let press_extra = k.scale * (if compact { 3.0f32 } else { 4.0f32 })
+    let press_squash = k.scale * (if compact { 3.0f32 } else { 4.0f32 })
+    let pin_right = if p.drag_active { progress >= 0.5f32 } else { p.checked }
+    let hover_x = if pin_right { x - hover_extra } else { x }
+    let press_x = if pin_right { x - press_extra } else { x }
+    let off = zrowui_ui.hex(if k.theme.dark { 0x525252u32 } else { 0xe5e5e5u32 })
+    let round = if k.shape.variant is .Sharp { 1.0f32 } else { h }
+    let track_color = if p.checked { k.theme.focus } else { off }
+    let track_hover = if p.checked {
+        mix(k.theme.focus, zrowui_ui.rgb(0u8, 0u8, 0u8), 0.08f32)
+    } else {
+        mix(off, k.theme.foreground, 0.10f32)
+    }
+    let thumb = zrowui_ui.box_view<Msg>(
+        zrowui_ui.Style.new().size(d, d).border_radius(round)
+            .background_color(zrowui_ui.rgb(255u8, 255u8, 255u8))
+            .shadow(0.0f32, 1.0f32, 2.0f32, 0.0f32, alpha_f(zrowui_ui.rgb(0u8, 0u8, 0u8), 0.14f32))
+            .translate(x, 0.0f32),
+        [],
+    ).with_key("thumb")
+    if !p.disabled {
+        thumb = thumb
+            .when_group("toggle", .Hovered, zrowui_ui.Style.new().width(d + hover_extra).translate(hover_x, 0.0f32))
+            .when_group("toggle", .Pressed, zrowui_ui.Style.new().width(d + press_extra).height(d - press_squash).translate(press_x, press_squash * 0.5f32))
+    }
+    if !p.drag_active {
+        thumb = thumb.with_transition(spring(.Moderate))
+    }
+    if !p.id.is_empty() { thumb = thumb.with_test_id("${p.id}-thumb") }
+    let track = zrowui_ui.row<Msg>(
+        zrowui_ui.Style.new().size(w, h).border_radius(round).hit_slop(8.0f32 * k.scale).flex_shrink(0.0f32).padding(inset).background_color(track_color),
+        [move thumb],
+    )
+    if !p.disabled {
+        track = track
+            .when_group("toggle", .Hovered, zrowui_ui.Style.new().background_color(track_hover))
+            .when_group("toggle", .FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 2.0f32, k.theme.focus))
+    }
+    track = track.with_transition(spring(.Fast))
+    if !p.id.is_empty() { track = track.with_test_id("${p.id}-track") }
+    track
+}
+
+pub fn switch<Msg>(k: Kit, p: SwitchProps, move msg: Msg) -> zrowui_ui.View<Msg> {
+    let label_ink = if p.checked { k.theme.foreground } else { k.theme.muted_foreground }
+    let track = build_switch_track<Msg>(k, p)
+    let v = switch_view<Msg>(k, p, move track, label_ink)
+    if p.disabled { return v.with_disabled(true).merge_style(zrowui_ui.Style.new().opacity(0.5f32)) }
+    v.on_click(move msg).merge_style(zrowui_ui.Style.new().cursor(.Pointer))
+}
+
+/// The whole row drags the thumb and answers a click. Give every message to `SwitchProps.update` with its event.
+pub fn switch_drag<Msg: std.Clone>(k: Kit, p: SwitchProps, msg: Msg) -> zrowui_ui.View<Msg> {
+    let label_ink = if p.checked { k.theme.foreground } else { k.theme.muted_foreground }
+    let track = build_switch_track<Msg>(k, p)
+    if !p.disabled {
+        track = track.on_layout(msg.clone())
+    }
+    let v = switch_view<Msg>(k, p, move track, label_ink).with_focusable(!p.disabled)
+    if p.disabled { return v.with_disabled(true).merge_style(zrowui_ui.Style.new().opacity(0.5f32)) }
+    for key in ["Space", "Enter", "ArrowLeft", "ArrowRight"] {
+        v = v.on_key(key, msg.clone())
+    }
+    v.on_pointer_down(msg.clone()).on_pointer_move(msg.clone()).on_pointer_up(msg.clone()).on_click(msg.clone()).merge_style(zrowui_ui.Style.new().cursor(.Pointer))
+}

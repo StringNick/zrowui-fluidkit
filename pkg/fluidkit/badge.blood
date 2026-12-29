@@ -1,0 +1,96 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum BadgeTone { Neutral, Gray, Accent, Amber, Lime, Emerald, Teal, Indigo, Violet, Fuchsia, Rose, Blue, Green, Yellow, Orange, Red, Pink, Purple, Cyan, Sky }
+
+fn badge_color(k: Kit, tone: BadgeTone, dark: bool) -> zrowui_core_tree.Color {
+    match tone {
+        .Neutral => k.theme.muted_foreground,
+        .Gray => k.theme.muted_foreground,
+        .Accent => k.theme.focus,
+        .Amber => zrowui_ui.hex(if dark { 0xfcd34du32 } else { 0xf59e0bu32 }),
+        .Lime => zrowui_ui.hex(if dark { 0xbef264u32 } else { 0x84cc16u32 }),
+        .Emerald => zrowui_ui.hex(if dark { 0x6ee7b7u32 } else { 0x10b981u32 }),
+        .Teal => zrowui_ui.hex(if dark { 0x5eead4u32 } else { 0x14b8a6u32 }),
+        .Indigo => zrowui_ui.hex(if dark { 0xa5b4fcu32 } else { 0x6366f1u32 }),
+        .Violet => zrowui_ui.hex(if dark { 0xc4b5fdu32 } else { 0x8b5cf6u32 }),
+        .Fuchsia => zrowui_ui.hex(if dark { 0xf0abfcu32 } else { 0xd946efu32 }),
+        .Rose => zrowui_ui.hex(if dark { 0xfda4afu32 } else { 0xf43f5eu32 }),
+        .Blue => zrowui_ui.hex(if dark { 0x93c5fdu32 } else { 0x3b82f6u32 }),
+        .Green => zrowui_ui.hex(if dark { 0x86efacu32 } else { 0x22c55eu32 }),
+        .Yellow => zrowui_ui.hex(if dark { 0xfde047u32 } else { 0xeab308u32 }),
+        .Orange => zrowui_ui.hex(if dark { 0xfdba74u32 } else { 0xf97316u32 }),
+        .Red => zrowui_ui.hex(if dark { 0xfca5a5u32 } else { 0xef4444u32 }),
+        .Pink => zrowui_ui.hex(if dark { 0xf9a8d4u32 } else { 0xec4899u32 }),
+        .Purple => zrowui_ui.hex(if dark { 0xd8b4feu32 } else { 0xa855f7u32 }),
+        .Cyan => zrowui_ui.hex(if dark { 0x67e8f9u32 } else { 0x06b6d4u32 }),
+        .Sky => zrowui_ui.hex(if dark { 0x7dd3fcu32 } else { 0x0ea5e9u32 }),
+    }
+}
+
+pub fn badge_tone_color(k: Kit, tone: BadgeTone) -> zrowui_core_tree.Color { badge_color(k, tone, k.theme.dark) }
+
+pub fn badge_solid_fill(k: Kit, tone: BadgeTone) -> zrowui_core_tree.Color {
+    if tone == .Neutral { return k.theme.active }
+    if tone == .Gray { return zrowui_ui.hex(if k.theme.dark { 0x525252u32 } else { 0xe5e5e5u32 }) }
+    composite(k.surface(), badge_color(k, tone, false), 0.15f32)
+}
+
+@derive(Copy, Eq, Show)
+pub enum BadgeVariant { Solid, Dot, Ghost, Outline }
+
+pub struct BadgeProps {
+    pub label: str
+    pub tone: BadgeTone
+    pub variant: BadgeVariant
+    pub icon: Option<IconName>
+}
+
+pub fn BadgeProps.new(label: str) -> BadgeProps { BadgeProps { label: label.clone(), tone: .Gray, variant: .Solid, icon: .None } }
+pub fn BadgeProps.with_tone(move p: BadgeProps, tone: BadgeTone) -> BadgeProps { p.tone = tone; p }
+pub fn BadgeProps.with_variant(move p: BadgeProps, v: BadgeVariant) -> BadgeProps { p.variant = v; p }
+pub fn BadgeProps.with_icon(move p: BadgeProps, name: IconName) -> BadgeProps { p.icon = .Some(name); p }
+
+fn badge_style(k: Kit, pad: f32) -> zrowui_ui.Style {
+    let compact = k.size.variant == .Compact
+    zrowui_ui.Style.new().height(half(k.scale * (if compact { 20.0f32 } else { 24.0f32 })))
+        .gap(half(k.scale * (if compact { 4.0f32 } else { 6.0f32 }))).padding_xy(half(pad * k.scale), 0.0f32)
+        .min_width(0.0f32).flex_shrink(1.0f32).align_items(.Center).border_radius(k.shape.item)
+}
+
+fn badge_remove<Msg: std.Clone>(k: Kit, label: str, ink: zrowui_core_tree.Color, disabled: bool, msg: Msg) -> zrowui_ui.View<Msg> {
+    let edge = half(16.0f32 * k.scale)
+    let style = zrowui_ui.Style.new().size(edge, edge).border_radius(4.0f32).margin_xy(-2.0f32, 0.0f32)
+        .align_items(.Center).justify_content(.Center).flex_shrink(0.0f32)
+    let v = zrowui_ui.View.new<Msg>(.Button).with_style(style).with_ax_label("Remove $label")
+        .child(icon<Msg>(.X, k.size.icon - 4.0f32 * k.scale, ink)).with_disabled(disabled)
+    if disabled { return v }
+    v.on_click(msg.clone()).merge_style(zrowui_ui.Style.new().cursor(.Pointer).hover_bg(k.theme.hover))
+        .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 1.0f32, k.theme.focus)).with_transition(tween(.Fast))
+}
+
+pub fn badge<Msg: std.Clone>(k: Kit, p: BadgeProps) -> zrowui_ui.View<Msg> {
+    let ghost = p.variant == .Ghost
+    let compact = k.size.variant == .Compact
+    let pad = if ghost { 0.0f32 } else if compact { 8.0f32 } else { 10.0f32 }
+    let style = badge_style(k, pad)
+    if p.variant == .Solid { style = style.background_color(badge_solid_fill(k, p.tone)) }
+    if p.variant == .Dot || p.variant == .Outline { style = style.border(1.0f32, k.theme.border).background_color(zrowui_ui.transparent()) }
+    let children: Vec<zrowui_ui.View<Msg>> = []
+    if ghost || p.variant == .Dot {
+        let dot = half(k.scale * (if compact { 6.0f32 } else { 7.0f32 }))
+        children.push(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().size(dot, dot).border_radius(dot * 0.5f32)
+            .flex_shrink(0.0f32).background_color(badge_color(k, p.tone, false)), []).with_transition(tween(.Fast)))
+    }
+    if p.icon is .Some(name) {
+        let glyph = if p.variant == .Solid { k.theme.foreground } else { badge_tone_color(k, p.tone) }
+        children.push(icon<Msg>(name, k.size.icon - 2.0f32 * k.scale, glyph))
+    }
+    let ink = if ghost { k.theme.muted_foreground } else { k.theme.foreground }
+    children.push(zrowui_ui.text<Msg>(p.label, text_style(k, .Caption, ink).flex_shrink(1.0f32).min_width(0.0f32).no_wrap().ellipsis()))
+    zrowui_ui.row<Msg>(style, move children)
+}
+
+pub fn removable_badge<Msg: std.Clone>(k: Kit, p: BadgeProps, remove: Msg) -> zrowui_ui.View<Msg> {
+    badge<Msg>(k, p).child(badge_remove<Msg>(k, p.label, k.theme.muted_foreground, false, remove))
+}

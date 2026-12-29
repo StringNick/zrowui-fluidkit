@@ -1,0 +1,482 @@
+namespace zrowui_fluidkit
+
+pub struct BoardColumnData {
+    pub id: str
+    pub title: str
+}
+
+pub fn BoardColumnData.new(id: str, title: str) -> BoardColumnData {
+    BoardColumnData { id: id.clone(), title: title.clone() }
+}
+
+pub struct BoardCardData {
+    pub id: str
+    pub title: str
+    pub owner: str
+    pub column: u64
+    pub tag: str
+    pub tone: BadgeTone
+    pub meta: str
+}
+
+pub fn BoardCardData.new(id: str, title: str, owner: str, column: u64) -> BoardCardData {
+    BoardCardData { id: id.clone(), title: title.clone(), owner: owner.clone(), column: column, tag: "", tone: .Gray, meta: "" }
+}
+
+pub fn BoardCardData.with_tag(move c: BoardCardData, tag: str, tone: BadgeTone) -> BoardCardData { c.tag = tag.clone(); c.tone = tone; c }
+/// A short note at the end of the card, usually a date.
+pub fn BoardCardData.with_meta(move c: BoardCardData, meta: str) -> BoardCardData { c.meta = meta.clone(); c }
+
+/// A card in the pointer's hand. `at` is its place among the other cards of the column.
+pub struct BoardDrag {
+    pub id: str
+    pub x: f32
+    pub y: f32
+    pub width: f32
+    pub height: f32
+    grip_x: f32
+    grip_y: f32
+    pub column: Option<u64>
+    pub at: u64
+}
+
+/// A card picked up with the keyboard, and where it goes back to on Escape.
+pub struct BoardGrab {
+    pub id: str
+    pub column: u64
+    pub at: u64
+}
+
+pub struct BoardState {
+    pub columns: Vec<BoardColumnData>
+    pub cards: Vec<BoardCardData>
+    pub selected: Option<str>
+    pub drag: Option<BoardDrag>
+    pub grab: Option<BoardGrab>
+    focus: str
+}
+
+pub fn BoardState.new(move columns: Vec<BoardColumnData>, move cards: Vec<BoardCardData>) -> BoardState {
+    BoardState { columns: move columns, cards: move cards, selected: .None, drag: .None, grab: .None, focus: "" }
+}
+
+pub enum BoardMsg {
+    DropColumn(u64),
+    DropCard(str),
+    ShiftCard(str, bool),
+    StepCard(str, bool),
+    CycleCard(str),
+    Select(str),
+    /// A press on a card: the pointer selects, the keyboard picks up and puts down.
+    Press(str),
+    Lift(str),
+    Carry,
+    Settle,
+    OverCard(str),
+    OverColumn(u64),
+    /// The arrows of a picked-up card: columns, then places. True is right or down.
+    CarryColumn(bool),
+    CarryPlace(bool),
+    PutBack,
+}
+
+pub fn BoardState.index_of(b: BoardState, id: str) -> Option<u64> {
+    if id.is_empty() { return .None }
+    for i in 0u64..b.cards.len() {
+        if b.cards[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn BoardState.column_of(b: BoardState, id: str) -> Option<u64> {
+    let .Some(i) = b.index_of(id) else { return .None }
+    .Some(b.cards[i].column)
+}
+
+pub fn BoardState.is_selected(b: BoardState, id: str) -> bool {
+    if b.selected is .Some(cur) { cur == id } else { false }
+}
+
+pub fn BoardState.cards_in(b: BoardState, col: u64) -> Vec<BoardCardData> {
+    let out: Vec<BoardCardData> = []
+    for i in 0u64..b.cards.len() {
+        if b.cards[i].column == col { out.push(b.cards[i].clone()) }
+    }
+    out
+}
+
+/// Puts a card at a place among the other cards of a column.
+pub fn BoardState.place(mut b: BoardState, id: str, column: u64, at: u64) -> bool {
+    if column >= b.columns.len() { return false }
+    let .Some(src) = b.index_of(id) else { return false }
+    let moved = b.cards[src].clone()
+    moved.column = column
+    let next: Vec<BoardCardData> = []
+    let seen = 0u64
+    let put = false
+    for i in 0u64..b.cards.len() {
+        if i == src { continue }
+        if b.cards[i].column == column {
+            if seen == at && !put { next.push(moved.clone()); put = true }
+            seen += 1u64
+        }
+        next.push(b.cards[i].clone())
+    }
+    if !put { next.push(move moved) }
+    b.cards = move next
+    b.selected = .Some(id.clone())
+    true
+}
+
+/// The place of a card in its column.
+pub fn BoardState.place_of(b: BoardState, id: str) -> Option<u64> {
+    let .Some(column) = b.column_of(id) else { return .None }
+    let n = 0u64
+    for c in b.cards {
+        if c.id == id { return .Some(n) }
+        if c.column == column { n += 1u64 }
+    }
+    .None
+}
+
+fn BoardState.others_in(b: BoardState, column: u64, id: str) -> Vec<str> {
+    [c.id.clone() for c in b.cards if c.column == column && c.id != id]
+}
+
+/// One sentence for a screen reader while a card is picked up.
+pub fn BoardState.spoken(b: BoardState) -> str {
+    let .Some(g) = b.grab.clone() else { return "" }
+    let .Some(i) = b.index_of(g.id) else { return "" }
+    let at = b.place_of(g.id) ?? 0u64
+    let column = b.cards[i].column
+    "${b.cards[i].title}, picked up. ${b.columns[column].title}, ${at + 1u64} of ${b.cards_in(column).len()}"
+}
+
+fn BoardState.drop_held(mut b: BoardState) -> bool {
+    let .Some(d) = b.drag.clone() else { return false }
+    b.drag = .None
+    let .Some(column) = d.column else { return false }
+    b.place(d.id, column, d.at)
+}
+
+pub fn BoardState.move_card_to(mut b: BoardState, id: str, target_col: u64) -> bool {
+    if target_col >= b.columns.len() { return false }
+    let .Some(src) = b.index_of(id) else { return false }
+    let moved = b.cards[src].clone()
+    moved.column = target_col
+    let next: Vec<BoardCardData> = []
+    for i in 0u64..b.cards.len() {
+        if i != src { next.push(b.cards[i].clone()) }
+    }
+    next.push(move moved)
+    b.cards = move next
+    b.selected = .Some(id.clone())
+    true
+}
+
+pub fn BoardState.move_card_relative(mut b: BoardState, id: str, target_id: str, after: bool) -> bool {
+    if id == target_id { return false }
+    let .Some(src) = b.index_of(id) else { return false }
+    let .Some(dst) = b.index_of(target_id) else { return false }
+    let moved = b.cards[src].clone()
+    moved.column = b.cards[dst].column
+    let next: Vec<BoardCardData> = []
+    for i in 0u64..b.cards.len() {
+        if i == src { continue }
+        if i == dst && !after { next.push(moved.clone()) }
+        next.push(b.cards[i].clone())
+        if i == dst && after { next.push(moved.clone()) }
+    }
+    b.cards = move next
+    b.selected = .Some(id.clone())
+    true
+}
+
+pub fn BoardState.shift_card(mut b: BoardState, id: str, right: bool) -> bool {
+    let .Some(col) = b.column_of(id) else { return false }
+    if right {
+        if col + 1u64 >= b.columns.len() { return false }
+        return b.move_card_to(id, col + 1u64)
+    }
+    if col == 0u64 { return false }
+    b.move_card_to(id, col - 1u64)
+}
+
+pub fn BoardState.step_card(mut b: BoardState, id: str, down: bool) -> bool {
+    let .Some(col) = b.column_of(id) else { return false }
+    let siblings = b.cards_in(col)
+    let pos = 0u64
+    let found = false
+    for i in 0u64..siblings.len() {
+        if siblings[i].id == id { pos = i; found = true }
+    }
+    if !found { return false }
+    if down {
+        if pos + 1u64 >= siblings.len() { return false }
+        return b.move_card_relative(id, siblings[pos + 1u64].id, true)
+    }
+    if pos == 0u64 { return false }
+    b.move_card_relative(id, siblings[pos - 1u64].id, false)
+}
+
+pub fn BoardState.cycle_card(mut b: BoardState, id: str) -> bool {
+    if b.columns.is_empty() { return false }
+    let .Some(col) = b.column_of(id) else { return false }
+    b.move_card_to(id, (col + 1u64) % b.columns.len())
+}
+
+pub fn BoardState.update(mut b: BoardState, move msg: BoardMsg, ev: zrowui_ui.UiEvent) -> bool {
+    match move msg {
+        .DropColumn(col) => if b.drag.is_some() { b.drop_held() } else { b.move_card_to(ev.drag_data, col) },
+        .DropCard(target) => if b.drag.is_some() { b.drop_held() } else { b.move_card_relative(ev.drag_data, target, ev.local_y >= ev.box_h * 0.5f32) },
+        .ShiftCard(id, right) => { if ev.kind == .KeyDown || ev.from_keyboard { b.focus = id.clone() }; b.shift_card(id, right) },
+        .StepCard(id, down) => b.step_card(id, down),
+        .CycleCard(id) => b.cycle_card(id),
+        .Select(id) => {
+            if b.index_of(id).is_none() { return false }
+            b.selected = .Some(id.clone())
+            true
+        }
+        .Press(id) => {
+            if b.index_of(id).is_none() { return false }
+            b.selected = .Some(id.clone())
+            b.focus = ""
+            if !ev.from_keyboard { b.grab = .None; return true }
+            if b.grab is .Some(g) { if g.id == id { b.grab = .None; return true } }
+            b.focus = id.clone()
+            b.grab = .Some(BoardGrab { id: id.clone(), column: b.column_of(id) ?? 0u64, at: b.place_of(id) ?? 0u64 })
+            true
+        }
+        .Lift(id) => {
+            if b.index_of(id).is_none() { return false }
+            b.grab = .None
+            b.focus = ""
+            b.selected = .Some(id.clone())
+            b.drag = .Some(BoardDrag { id: id.clone(), x: ev.x - ev.local_x, y: ev.y - ev.local_y, width: ev.box_w, height: ev.box_h,
+                grip_x: ev.local_x, grip_y: ev.local_y, column: b.column_of(id), at: b.place_of(id) ?? 0u64 })
+            true
+        }
+        .Carry => {
+            let .Some(d) = b.drag.clone() else { return false }
+            d.x = ev.x - d.grip_x
+            d.y = ev.y - d.grip_y
+            b.drag = .Some(move d)
+            true
+        }
+        // The drop comes first and clears the drag. Let go elsewhere, the card stays where it was.
+        .Settle => { b.drag = .None; true }
+        .OverCard(target) => {
+            let .Some(d) = b.drag.clone() else { return false }
+            let .Some(column) = b.column_of(target) else { return false }
+            if target == d.id { d.at = b.place_of(target) ?? 0u64 }
+            else {
+                let others = b.others_in(column, d.id)
+                for i in 0u64..others.len() {
+                    if others[i] == target { d.at = if ev.local_y >= ev.box_h * 0.5f32 { i + 1u64 } else { i } }
+                }
+            }
+            d.column = .Some(column)
+            b.drag = .Some(move d)
+            true
+        }
+        // Over the empty part of a column, or over the drop place itself, which stays.
+        .OverColumn(column) => {
+            let .Some(d) = b.drag.clone() else { return false }
+            if d.column == .Some(column) { return false }
+            d.column = .Some(column)
+            d.at = b.others_in(column, d.id).len()
+            b.drag = .Some(move d)
+            true
+        }
+        .CarryColumn(right) => {
+            let .Some(g) = b.grab.clone() else { return false }
+            let column = b.column_of(g.id) ?? 0u64
+            if !right && column == 0u64 { return false }
+            let at = b.place_of(g.id) ?? 0u64
+            b.place(g.id, if right { column + 1u64 } else { column - 1u64 }, at)
+        }
+        .CarryPlace(down) => {
+            let .Some(g) = b.grab.clone() else { return false }
+            b.step_card(g.id, down)
+        }
+        .PutBack => {
+            let .Some(g) = b.grab.clone() else { return false }
+            b.grab = .None
+            b.place(g.id, g.column, g.at)
+        }
+    }
+}
+
+pub struct BoardProps {
+    pub id: str
+    pub empty_hint: str
+    /// Keep the arrows of the cards in sight: there is no hover on touch.
+    pub touch: bool
+}
+
+pub fn BoardProps.new(id: str) -> BoardProps {
+    BoardProps { id: id.clone(), empty_hint: "Drop a card here", touch: false }
+}
+
+pub fn BoardProps.with_touch(move p: BoardProps, on: bool) -> BoardProps { p.touch = on; p }
+
+pub fn BoardProps.with_empty_hint(move p: BoardProps, hint: str) -> BoardProps {
+    p.empty_hint = hint.clone()
+    p
+}
+
+fn board_lane(k: Kit) -> f32 { half((if k.size.variant == .Compact { 212.0f32 } else { 232.0f32 }) * k.scale) }
+fn board_card_radius(k: Kit) -> f32 { nested_radius(k.shape.container, half(6.0f32 * k.scale), 0.0f32) }
+
+pub fn board_drop_column<Msg>(k: Kit, id: str, title: str, channel: str, empty_hint: str, move cards: Vec<zrowui_ui.View<Msg>>, move on_drop: Msg) -> zrowui_ui.View<Msg> {
+    let count = cards.len()
+    board_lane_view<Msg>(k, id, title, channel, empty_hint, count, false, move cards, move on_drop)
+}
+
+fn board_lane_view<Msg>(k: Kit, id: str, title: str, channel: str, empty_hint: str, count: u64, over: bool, move cards: Vec<zrowui_ui.View<Msg>>, move on_drop: Msg) -> zrowui_ui.View<Msg> {
+    let pad = half(6.0f32 * k.scale)
+    let muted = if k.theme.dark { k.theme.muted_foreground } else { zrowui_ui.hex(0x666666u32) }
+    let header = zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(k.size.gap).height(k.size.segment_item).padding_xy(half(6.0f32 * k.scale), 0.0f32), [
+        zrowui_ui.text<Msg>(title, text_style(k, .Body, k.theme.foreground).font_weight(600u16).no_wrap().ellipsis().min_width(0.0f32)),
+        zrowui_ui.text<Msg>("$count", text_style(k, .Caption, muted).tabular_nums()),
+    ])
+    let kids = move cards
+    if kids.is_empty() {
+        kids.push(zrowui_ui.col<Msg>(zrowui_ui.Style.new().min_height(half(72.0f32 * k.scale)).align_items(.Center).justify_content(.Center)
+            .border(1.0f32, k.theme.border).border_style(.Dashed).border_radius(board_card_radius(k)), [text<Msg>(k, empty_hint, .Caption, muted)])
+            .with_key("empty").with_transition(fade()).with_enter(zrowui_engine.EnterMotion.fade()))
+    }
+    let lane = zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(pad).flex_grow(1.0f32).min_height(half(96.0f32 * k.scale)), move kids)
+        .drop_target(channel).on_drop(move on_drop).with_test_id("$id-lane").with_role("list").with_ax_label(title)
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(board_lane(k)).min_width(board_lane(k)).flex_shrink(0.0f32).padding(pad).gap(half(4.0f32 * k.scale))
+        .background_color(if over { k.theme.active } else { k.theme.hover }).border_radius(k.shape.container), [move header, move lane])
+        .with_key(id).with_test_id(id).with_role("region").with_ax_label("$title, $count").with_transition(tween(.Fast))
+}
+
+fn board_card_body<Msg: std.Clone>(k: Kit, card: BoardCardData, move controls: Option<zrowui_ui.View<Msg>>) -> Vec<zrowui_ui.View<Msg>> {
+    let raised = k.above(4u32)
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    if !card.tag.is_empty() {
+        kids.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new(), [badge<Msg>(raised.with_size(.Compact), BadgeProps.new(card.tag).with_tone(card.tone))]))
+    }
+    kids.push(zrowui_ui.text<Msg>(card.title, text_style(k, .Body, k.theme.foreground).overflow_wrap(.Anywhere)))
+    let edge = half(18.0f32 * k.scale)
+    let letter = if card.owner.is_empty() || card.owner.byte(0u64) >= 128u8 { "" } else { card.owner[0u64..1u64].clone() }
+    let foot: Vec<zrowui_ui.View<Msg>> = [
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().size(edge, edge).border_radius(edge * 0.5f32).background_color(attachment_fill(k.theme.dark)).align_items(.Center).justify_content(.Center)
+            .flex_shrink(0.0f32), [zrowui_ui.text<Msg>(letter, text_style(k, .Micro, k.theme.foreground))]),
+        zrowui_ui.text<Msg>(card.owner, text_style(k, .Caption, k.theme.muted_foreground).no_wrap().ellipsis().min_width(0.0f32)),
+        zrowui_ui.spacer<Msg>(1.0f32),
+    ]
+    if !card.meta.is_empty() { foot.push(zrowui_ui.text<Msg>(card.meta, text_style(k, .Caption, k.theme.muted_foreground).tabular_nums().no_wrap().flex_shrink(0.0f32))) }
+    if move controls is .Some(v) { foot.push(move v) }
+    kids.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(half(6.0f32 * k.scale)).align_items(.Center).min_height(half(24.0f32 * k.scale)), move foot))
+    kids
+}
+
+fn board_card_style(k: Kit) -> zrowui_ui.Style {
+    zrowui_ui.Style.new().padding(half((if k.size.variant == .Compact { 8.0f32 } else { 10.0f32 }) * k.scale)).gap(half(6.0f32 * k.scale)).flex_shrink(0.0f32)
+        .background_color(k.above(4u32).surface()).border_radius(board_card_radius(k))
+}
+
+/// The card as the pointer carries it: raised over everything.
+fn board_ghost<Msg: std.Clone>(k: Kit, card: BoardCardData, d: BoardDrag) -> zrowui_ui.View<Msg> {
+    let shade = shadow_recipes(k.theme, 6u32)
+    zrowui_ui.col<Msg>(board_card_style(k).position(.Absolute).left(d.x).top(d.y).size(d.width, d.height).pointer_events(.None), board_card_body<Msg>(k, card, .None))
+        .with_shadows(shade.view_of()).with_key("ghost").with_test_id("${card.id}-ghost").with_ax_role(0u16).on_top()
+}
+
+pub fn board_draggable_card<Msg: std.Clone>(
+    k: Kit,
+    card: BoardCardData,
+    channel: str,
+    selected: bool,
+    can_left: bool,
+    can_right: bool,
+    send: fn(move BoardMsg) -> Msg,
+) -> zrowui_ui.View<Msg> { board_card_view<Msg>(k, card, channel, selected, can_left, can_right, BoardHold {}, send) }
+
+@derive(Copy, Default)
+struct BoardHold { lifted: bool = false, grabbed: bool = false, focus: bool = false, touch: bool = false }
+
+fn board_card_view<Msg: std.Clone>(
+    k: Kit, card: BoardCardData, channel: str, selected: bool, can_left: bool, can_right: bool, hold: BoardHold, send: fn(move BoardMsg) -> Msg,
+) -> zrowui_ui.View<Msg> {
+    let id = card.id.clone()
+    let small = k.with_size(.Compact)
+    let arrows: Vec<zrowui_ui.View<Msg>> = []
+    if can_left && !hold.lifted { arrows.push(icon_button<Msg>(small, "Move left", .ArrowLeft, .Xs, send(.ShiftCard(id.clone(), false))).with_test_id("$id-left")) }
+    if can_right && !hold.lifted { arrows.push(icon_button<Msg>(small, "Move right", .ArrowRight, .Xs, send(.ShiftCard(id.clone(), true))).with_test_id("$id-right")) }
+    let shown = zrowui_ui.Style.new().opacity(1.0f32)
+    // With a pointer they come over the note, so nothing keeps an empty place for them.
+    let place = zrowui_ui.Style.new().flex_shrink(0.0f32)
+    if !hold.touch { place = place.opacity(0.0f32).position(.Absolute).right(0.0f32).top(0.0f32).bottom(0.0f32).align_items(.Center).background_color(k.above(4u32).surface()) }
+    let controls = zrowui_ui.row<Msg>(place, move arrows)
+        .when_group("board-card", .Hovered, shown).when_group("board-card", .FocusWithin, shown).with_transition(fade())
+    let shade = shadow_recipes(k.theme, if hold.grabbed { 5u32 } else { 2u32 })
+    let style = board_card_style(k).cursor(.Grab)
+    if hold.lifted { style = style.opacity(0.35f32) }
+    if hold.grabbed { style = style.outline(2.0f32, 0.0f32, k.theme.focus) } else if selected { style = style.outline(1.0f32, 0.0f32, alpha_f(k.theme.foreground, 0.35f32)) }
+    let v = zrowui_ui.col<Msg>(style, board_card_body<Msg>(k, card, .Some(move controls))).with_shadows(shade.view_of()).group("board-card")
+        .when(.Hovered, zrowui_ui.Style.new().background_color(over(k.above(4u32).surface(), alpha_f(k.theme.foreground, 0.02f32))))
+        .with_focusable(true).when(.FocusVisible, zrowui_ui.Style.new().outline(if hold.grabbed { 2.0f32 } else { 1.0f32 }, if hold.grabbed { 0.0f32 } else { 1.0f32 }, k.theme.focus))
+        .with_role("button").with_ax_label(if hold.grabbed { "${card.title}, picked up" } else { "${card.title}, ${card.owner}" }).with_state(.Selected, selected)
+        .with_key(id.clone()).with_test_id(id.clone())
+        .draggable(channel.clone(), id.clone()).drop_target(channel)
+        .on_drag_start(send(.Lift(id.clone()))).on_drag_move(send(.Carry)).on_drag_end(send(.Settle)).on_drag_over(send(.OverCard(id.clone())))
+        .on_drop(send(.DropCard(id.clone()))).on_click(send(.Press(id.clone())))
+        .on_key("Alt+ArrowLeft", send(.ShiftCard(id.clone(), false))).on_key("Alt+ArrowRight", send(.ShiftCard(id.clone(), true)))
+        .on_key("Alt+ArrowUp", send(.StepCard(id.clone(), false))).on_key("Alt+ArrowDown", send(.StepCard(id.clone(), true)))
+        .with_transition(spring(.Moderate))
+    if hold.grabbed {
+        v = v.on_key("ArrowLeft", send(.CarryColumn(false))).on_key("ArrowRight", send(.CarryColumn(true)))
+            .on_key("ArrowUp", send(.CarryPlace(false))).on_key("ArrowDown", send(.CarryPlace(true))).on_key("Escape", send(.PutBack)).keep_in_view(true)
+    }
+    // In another column the card is a new node; it takes the focus along.
+    if hold.focus { v = v.autofocus() }
+    v.with_layout_id_transition(id, spring(.Moderate))
+}
+
+/// Columns side by side; where they do not fit they scroll. A press picks a card up from the keyboard, arrows move it, a press puts it down and Escape returns it.
+pub fn board_view<Msg: std.Clone>(k: Kit, p: BoardProps, b: BoardState, send: fn(move BoardMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let channel = "${p.id}-card"
+    let lanes: Vec<zrowui_ui.View<Msg>> = []
+    let col_count = b.columns.len()
+    let ghost: Option<zrowui_ui.View<Msg>> = .None
+    for c in 0u64..col_count {
+        let col = b.columns[c].clone()
+        let cards: Vec<zrowui_ui.View<Msg>> = []
+        let slot_at: Option<u64> = .None
+        let slot_h = 0.0f32
+        if b.drag is .Some(d) {
+            let home = b.column_of(d.id) == .Some(c) && b.place_of(d.id) == .Some(d.at)
+            if d.column == .Some(c) && !home { slot_at = .Some(d.at); slot_h = d.height }
+        }
+        let n = 0u64
+        for card in b.cards {
+            if card.column != c { continue }
+            let hold = BoardHold { touch: p.touch, focus: b.focus == card.id }
+            if b.drag is .Some(d) { if d.id == card.id { hold.lifted = true; ghost = .Some(board_ghost<Msg>(k, card, d)) } }
+            if b.grab is .Some(g) { if g.id == card.id { hold.grabbed = true } }
+            if !hold.lifted {
+                if slot_at == .Some(n) { cards.push(board_slot<Msg>(k, slot_h)) }
+                n += 1u64
+            }
+            cards.push(board_card_view<Msg>(k, card, channel, b.is_selected(card.id), c > 0u64, c + 1u64 < col_count, hold, send))
+        }
+        if slot_at is .Some(at) { if at >= n { cards.push(board_slot<Msg>(k, slot_h)) } }
+        lanes.push(board_lane_view<Msg>(k, "${p.id}-col-${col.id}", col.title, channel, p.empty_hint, b.cards_in(c).len(), slot_at.is_some(), move cards, send(.DropColumn(c)))
+            .on_drag_over(send(.OverColumn(c))).drop_target(channel).on_drop(send(.DropColumn(c))))
+    }
+    let area = scroll_area<Msg>(k, ScrollAreaProps { axes: .X, fades: true, fade_reach: 24.0f32 * k.scale },
+        zrowui_ui.Style.new().gap(half(12.0f32 * k.scale)).align_items(.Stretch).width_pct(100.0f32), move lanes).with_focusable(false).with_test_id("${p.id}-scroll")
+    let kids: Vec<zrowui_ui.View<Msg>> = [move area,
+        zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).size(1.0f32, 1.0f32).pointer_events(.None), []).with_role("status").with_ax_label(b.spoken())]
+    if move ghost is .Some(g) { kids.push(move g) }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().width_pct(100.0f32).min_width(0.0f32).flex_shrink(0.0f32), move kids).with_test_id(p.id).with_layout_transition(spring(.Moderate))
+}
+
+fn board_slot<Msg>(k: Kit, height: f32) -> zrowui_ui.View<Msg> {
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().height(height).flex_shrink(0.0f32).border_radius(board_card_radius(k)).border(1.0f32, alpha_f(k.theme.foreground, 0.35f32)).border_style(.Dashed)
+        .background_color(k.theme.hover).pointer_events(.None), []).with_key("slot").with_transition(spring(.Moderate)).with_enter(zrowui_engine.EnterMotion.fade())
+}

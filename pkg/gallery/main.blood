@@ -1,0 +1,160 @@
+namespace fluid_gallery
+
+pub struct State {
+    pub parts: zrowui_ui.KeptParts
+    pub nav_parts: zrowui_ui.KeptParts
+    pub page_parts: zrowui_ui.KeptParts
+    /// What `nav_parts` and `page_parts` were last built for: another place keeps nothing of them.
+    pub built_drawer: bool
+    pub built_page: Option<Page>
+    /// Rises when something a page shows has changed. Hovering the frame around it does not count.
+    pub work: u64
+    pub page: Page
+    pub dark: bool
+    pub compact: bool
+    pub shape: zrowui_fluidkit.ShapeVariant
+    pub zoom: u32
+    /// Asked for in the gallery itself. What the system wants, `system_reduced`, holds without it; the host says it.
+    pub reduced: bool
+    pub system_reduced: bool
+    pub query: str
+    pub drawer: bool
+    /// There is room for the sidebar beside the page.
+    pub wide: bool
+    /// Each ask for the search field gives it a new key, and it takes the focus as it appears.
+    pub finds: u64
+    pub nav: zrowui_fluidkit.FluidHover
+    pub copying: Copying
+    pub overview: OverviewState
+    pub actions: ActionsState
+    pub choices: ChoicesState
+    pub fields: FieldsState
+    pub motion: MotionState
+    pub system: SystemState
+    pub icons: IconsState
+    pub tables: TablesState
+    pub layers: LayersState
+    pub chat: ChatState
+    pub dates: DatesState
+    pub workspace: WorkspaceState
+}
+
+pub fn State.new() -> State {
+    State {
+        parts: zrowui_ui.KeptParts.new(), nav_parts: zrowui_ui.KeptParts.new(), page_parts: zrowui_ui.KeptParts.new(),
+        built_drawer: false, built_page: .None, work: 0u64,
+        page: .Overview, dark: false, compact: false, shape: .Rounded, zoom: 100u32, reduced: false, system_reduced: false,
+        query: "", drawer: false, wide: true, finds: 0u64, nav: zrowui_fluidkit.FluidHover.new(),
+        copying: Copying.new(), overview: OverviewState.new(),
+        actions: ActionsState.new(), choices: ChoicesState.new(), fields: FieldsState.new(),
+        motion: MotionState.new(), system: SystemState.new(), icons: IconsState.new(), tables: TablesState.new(),
+        layers: LayersState.new(), chat: ChatState.new(), dates: DatesState.new(), workspace: WorkspaceState.new(),
+    }
+}
+
+pub enum Msg {
+    Theme, Density, Shape, ZoomIn, ZoomOut, ResetZoom, Reduce, Drawer, Close, Search, First, Find, Room,
+    Go(Page),
+    Nav(zrowui_fluidkit.FluidHoverMsg),
+    Overview(OverviewMsg),
+    Actions(ActionsMsg), Choices(ChoicesMsg), Fields(FieldsMsg), Motion(MotionMsg), System(SystemMsg), Icons(IconsMsg),
+    Tables(TablesMsg), Layers(LayersMsg), Chat(ChatMsg), Dates(DatesMsg), Workspace(WorkspaceMsg),
+}
+
+pub fn State.kit(s: State) -> zrowui_fluidkit.Kit {
+    let k = if s.dark { zrowui_fluidkit.Kit.dark() } else { zrowui_fluidkit.Kit.light() }
+    k.with_size(if s.compact { .Compact } else { .Default }).with_shape(s.shape).with_scale(s.zoom.to_f32() / 100.0f32)
+}
+
+/// Everything the kit of a page depends on.
+pub fn State.kit_sig(s: State) -> zrowui_ui.Sig {
+    zrowui_ui.Sig.new().flag(s.dark).flag(s.compact).text("${s.shape}").num(s.zoom.to_u64())
+}
+
+/// Say it after changing the state of a page from outside `update`.
+pub fn State.touch(mut s: State) { s.work += 1u64 }
+
+/// A kept part was asked for and is not there: the next `gallery` builds everything.
+pub fn State.reset_kept(mut s: State) {
+    s.parts = zrowui_ui.KeptParts.new()
+    s.nav_parts = zrowui_ui.KeptParts.new()
+    s.page_parts = zrowui_ui.KeptParts.new()
+    s.built_page = .None
+}
+
+pub fn matching(query: str) -> Vec<Page> {
+    let q = query.trim()
+    if q.is_empty() { return pages() }
+    let bytes = std.bytes.Bytes.with_capacity(q.len())
+    for i in 0u64..q.len() {
+        let b = q.byte(i)
+        bytes.push_byte(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b })
+    }
+    let term = bytes.to_str() catch { _ => q }
+    // `navigation menu` finds NavigationMenu.
+    let joined = term.replace(" ", "")
+    pages().filter { p => p.keywords().contains(term) || p.keywords().contains(joined) }
+}
+
+pub fn State.go(mut s: State, page: Page) {
+    s.page = page
+    s.drawer = false
+}
+
+fn select_page_at(mut s: State, i: u32) {
+    if matching(s.query).get_cloned(i.to_u64()) is .Some(page) { s.go(page) }
+}
+
+fn is_frame(m: Msg) -> bool {
+    match m {
+        .Theme | .Density | .Shape | .ZoomIn | .ZoomOut | .ResetZoom | .Reduce | .Drawer | .Close | .Search | .First | .Find | .Room => true
+        .Go(_) | .Nav(_) => true
+        // These pages know by themselves which part of them is new.
+        .Overview(_) | .Motion(_) | .System(_) | .Icons(_) => true
+        _ => false
+    }
+}
+
+pub fn update(mut s: State, move msg: Msg, move ev: zrowui_ui.UiEvent) -> bool {
+    if !is_frame(msg) { s.work += 1u64 }
+    match move msg {
+        .Theme => s.dark = !s.dark
+        .Density => s.compact = !s.compact
+        .Shape => s.shape = match s.shape { .Rounded => .Pill, .Pill => .Sharp, .Sharp => .Rounded }
+        .ZoomIn => s.zoom = std.num.min(150u32, s.zoom + 10u32)
+        .ZoomOut => s.zoom = std.num.max(80u32, s.zoom - 10u32)
+        .ResetZoom => s.zoom = 100u32
+        .Reduce => s.reduced = !s.reduced
+        .Drawer => s.drawer = !s.drawer
+        .Close => s.drawer = false
+        .Search => { s.query = ev.value.clone(); s.nav = zrowui_fluidkit.FluidHover.new() }
+        .First => select_page_at(mut s, 0u32)
+        .Find => { s.finds += 1u64; if !s.wide { s.drawer = true } }
+        .Room => { s.wide = ev.box_w >= SIDEBAR_FROM; if s.wide { s.drawer = false } }
+        .Go(page) => s.go(page)
+        .Nav(m) => if s.nav.update(move m, ev) is .Some(i) { select_page_at(mut s, i) }
+        .Overview(m) => update_overview(mut s.overview, move m, ev)
+        .Actions(m) => {
+            update_actions(mut s.actions, move m)
+        }
+        .Choices(m) => update_choices(mut s.choices, move m, ev)
+        .Fields(m) => {
+            if m is .Copy { s.copying.ask(.Name, s.fields.name) }
+            update_fields(mut s.fields, move m, ev)
+        }
+        .Motion(m) => update_motion(mut s.motion, move m, ev)
+        .System(m) => update_system(mut s.system, move m, ev)
+        .Icons(m) => update_icons(mut s.icons, move m)
+        .Tables(m) => update_tables(mut s.tables, move m, ev)
+        .Layers(m) => update_layers(mut s.layers, move m, ev)
+        .Chat(m) => {
+            if m is .Copy { s.copying.ask(.Code, chat_source()) }
+            if m is .CopyCode(i) { s.copying.ask(.Sample(i), code_sample(i)) }
+            if m is .CopyMessage(i) && i < s.chat.messages.len() { s.copying.ask(.Message(i), s.chat.messages[i].body) }
+            update_chat(mut s.chat, move m, ev)
+        }
+        .Dates(m) => update_dates(mut s.dates, move m, ev)
+        .Workspace(m) => update_workspace(mut s.workspace, move m, ev)
+    }
+    true
+}

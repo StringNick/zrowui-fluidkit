@@ -1,0 +1,44 @@
+namespace zrowui_fluidkit
+
+/// The trigger is a field: the value on the left, the chevron at the right edge. Checked items give the value.
+/// After a pick call `state.settle()` instead of closing, so the check mark shows before the list goes.
+pub fn select<Msg>(k: Kit, p: MenuProps, emit: fn(move MenuAction) -> Msg) -> zrowui_ui.View<Msg> {
+    let chosen: Vec<str> = []
+    let start = MenuCursor.First
+    let glyph = p.icon
+    for item in p.items {
+        if item.checked != .Some(true) { continue }
+        if chosen.is_empty() {
+            start = .Item(item.id.clone())
+            if item.icon.is_some() && !p.multiple { glyph = item.icon }
+        }
+        chosen.push(item.label.clone())
+    }
+    let empty = chosen.is_empty()
+    let value = if empty { p.placeholder.clone() } else { std.text.join(chosen, ", ") }
+    let ink = if empty { if p.state.open { quiet_on(k.theme, over(k.surface(), k.theme.active)) } else { k.theme.muted_foreground } } else { k.theme.foreground }
+    let edge = if p.borderless { zrowui_ui.transparent() } else if p.invalid { alpha_f(k.theme.destructive, 0.5f32) } else { k.theme.border }
+    let style = zrowui_ui.Style.new().height(k.size.control).padding_xy(k.size.px - 1.0f32, 0.0f32).gap(k.size.gap).align_items(.Center)
+        .min_width(0.0f32).border(1.0f32, edge).border_radius(k.shape.input)
+        .background_color(if p.state.open { k.theme.active } else { zrowui_ui.transparent() })
+    let cells: Vec<zrowui_ui.View<MenuAction>> = []
+    if glyph is .Some(name) { cells.push(thickening_icon<MenuAction>(name, k.size.icon, ink, false, "select").with_key("glyph-${name.key_name()}")) }
+    cells.push(zrowui_ui.text<MenuAction>(value, text_style(k, .Body, ink).no_wrap().ellipsis().min_width(0.0f32).flex_grow(1.0f32).flex_shrink(1.0f32).flex_basis(0.0f32)))
+    cells.push(thickening_icon<MenuAction>(.ChevronDown, k.size.icon, k.theme.muted_foreground, true, ""))
+    let trigger = zrowui_ui.row<MenuAction>(style, move cells).group("select").with_test_id(p.id)
+        .with_ax_role(zrowui_core_ax.role_id_from_name("comboBox").to_u16())
+        .with_ax_label(if empty { p.label.clone() } else { "${p.label}, $value" })
+        .with_state(.Expanded, p.state.open).with_state(.Invalid, p.invalid).with_transition(tween(.Fast))
+    if p.disabled { trigger = trigger.with_disabled(true).with_focusable(false).merge_style(zrowui_ui.Style.new().opacity(0.5f32)) }
+    else {
+        let action: MenuAction = if p.state.open { .Close } else { .Open(start.clone()) }
+        trigger = trigger.on_click(move action).with_focusable(true).on_key("ArrowDown", .Open(start.clone())).on_key("ArrowUp", .Open(start.clone()))
+            .merge_style(zrowui_ui.Style.new().cursor(.Pointer)).when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus))
+        if !p.state.open { trigger = trigger.merge_style(zrowui_ui.Style.new().hover_bg(k.theme.hover).press_bg(k.theme.active)) }
+    }
+    let kids: Vec<zrowui_ui.View<MenuAction>> = [move trigger]
+    if p.state.open {
+        kids.push(popup<MenuAction>(k, PopupProps.new(p.id, true).with_anchor_width(), menu_body(popup_kit(k), p, .Select), .Close))
+    }
+    zrowui_ui.col<MenuAction>(zrowui_ui.Style.new().align_self(.Start).align_items(.Stretch).width(p.width * k.scale).max_width_pct(100.0f32), move kids).map(emit)
+}

@@ -1,0 +1,64 @@
+namespace zrowui_fluidkit
+
+pub struct PopupProps {
+    pub anchor: str
+    pub open: bool
+    pub width: f32
+    pub placement: zrowui_ui.AnchoredPlacement
+}
+
+/// Widths are at 100 % zoom.
+pub fn PopupProps.new(anchor: str, open: bool) -> PopupProps {
+    PopupProps { anchor: anchor.clone(), open: open, width: 280.0f32, placement: zrowui_ui.AnchoredPlacement.below().offset(6.0f32) }
+}
+
+pub fn PopupProps.with_width(move p: PopupProps, width: f32) -> PopupProps { p.width = width; p }
+pub fn PopupProps.with_placement(move p: PopupProps, placement: zrowui_ui.AnchoredPlacement) -> PopupProps { p.placement = placement; p }
+
+/// As wide as its anchor, for the list of a field.
+pub fn PopupProps.with_anchor_width(move p: PopupProps) -> PopupProps { p.placement = p.placement.match_width(); p }
+
+/// The kit for what stands in a popup of `k`: two levels up.
+pub fn popup_kit(k: Kit) -> Kit { k.above(2u32) }
+
+/// Two levels up, with the shadow of level three wherever it opens.
+fn popup_surface<Msg>(k: Kit, move children: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    let raised = popup_kit(k)
+    let shadows = shadow_recipes(k.theme, 3u32)
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().background_color(raised.surface()).border_radius(k.popup_shape().container), move children)
+        .with_shadows(shadows.view_of())
+}
+
+/// It keeps its width in a narrow window and moves over its neighbour instead. It grows out of its anchor: a short way from the trigger, slightly flattened.
+fn popup_panel<Msg>(k: Kit, p: PopupProps, move body: zrowui_ui.View<Msg>, move dismiss: Msg) -> zrowui_ui.View<Msg> {
+    popup_sheet<Msg>(k, p, move body).key_scope().on_dismiss(move dismiss)
+}
+
+/// Without a dismissal of its own: the list of a field, which keeps the focus and closes the list itself.
+fn popup_sheet<Msg>(k: Kit, p: PopupProps, move body: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    let (dx, dy) = match p.placement.side {
+        .Bottom => (0.0f32, -4.0f32),
+        .Top => (0.0f32, 4.0f32),
+        .Right => (-4.0f32, 0.0f32),
+        .Left => (4.0f32, 0.0f32),
+    }
+    let (sx, sy) = if dy == 0.0f32 { (0.96f32, 1.0f32) } else { (1.0f32, 0.96f32) }
+    popup_surface<Msg>(k, [move body]).merge_style(if p.placement.match_width { zrowui_ui.Style.new() } else { zrowui_ui.Style.new().width(p.width * k.scale).max_width_pct(96.0f32) })
+        .anchored_to(p.anchor, p.placement).with_test_id("${p.anchor}-popup").on_top()
+        .with_transition(spring(.Fast).only(zrowui_engine.MOTION_LOOK))
+        .with_enter(zrowui_engine.EnterMotion.fade().from_scale_xy(sx, sy).from_offset(dx, dy))
+        .with_exit(exit_for(.Fast).to_scale_xy(sx, sy).to_offset(dx, dy))
+}
+
+/// A non-modal anchored surface. The anchor must have a matching test id.
+pub fn popover<Msg>(k: Kit, p: PopupProps, move body: zrowui_ui.View<Msg>, move dismiss: Msg) -> zrowui_ui.View<Msg> {
+    if !p.open { return overlay_hidden<Msg>() }
+    popup_panel<Msg>(k, p, move body, move dismiss)
+}
+
+/// Unlike a popover, a popup consumes the outside press before it reaches the page.
+pub fn popup<Msg>(k: Kit, p: PopupProps, move body: zrowui_ui.View<Msg>, move dismiss: Msg) -> zrowui_ui.View<Msg> {
+    if !p.open { return overlay_hidden<Msg>() }
+    let shield = zrowui_ui.box_view<Msg>(overlay_inset(), []).with_clickable(true).with_focusable(false).with_ax_label("Close").with_test_id("${p.anchor}-shield").on_top()
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute), [move shield, popup_panel<Msg>(k, p, move body, move dismiss)])
+}

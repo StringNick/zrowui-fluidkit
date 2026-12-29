@@ -1,0 +1,114 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum InputLabel { Hidden, Stacked, Floating }
+
+pub fn input_group_stack<Msg>(k: Kit, move children: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(FIELDSET_GAP * k.scale).min_width(0.0f32), move children)
+}
+
+pub fn input_field<Msg>(k: Kit, p: InputProps, leading: Option<IconName>, move change: Msg) -> zrowui_ui.View<Msg> {
+    input_group<Msg>(k, p, leading, .Stacked, move change, .None)
+}
+
+pub fn input_group<Msg>(k: Kit, p: InputProps, leading: Option<IconName>, mode: InputLabel, move change: Msg, move trailing: Option<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    let top = if mode is .Floating { 16.0f32 * k.scale } else { 0.0f32 }
+    let left = if leading.is_some() { k.size.px + k.size.icon + k.size.gap } else { k.size.px }
+    let editor = input_editor<Msg>(k, p, move change).merge_style(zrowui_ui.Style.new().padding_tblr(top, k.size.px, 0.0f32, left - 1.0f32))
+    let parts: Vec<zrowui_ui.View<Msg>> = [move editor]
+    if leading is .Some(name) {
+        let pos = zrowui_ui.Style.new().position(.Absolute).left(k.size.px - 1.0f32).top((top + k.size.control - k.size.icon) / 2.0f32 - 1.0f32).pointer_events(.None)
+        parts.push(input_icon<Msg>(k, name).merge_style(pos))
+    }
+    if mode is .Floating {
+        let ink = if p.invalid { invalid_ink(k) } else { k.theme.muted_foreground }
+        let style = text_style(k, .Caption, ink).position(.Absolute).left(left).top(3.0f32).pointer_events(.None)
+        let label = zrowui_ui.text<Msg>(p.label, style)
+        if p.value.is_empty() && p.placeholder.is_empty() {
+            label = label.merge_style(zrowui_ui.Style.new().translate(0.0f32, top))
+                .when_group("input", .FocusWithin, zrowui_ui.Style.new().translate(0.0f32, 0.0f32))
+        }
+        parts.push(label.with_transition(spring(.Fast)))
+    }
+    if move trailing is .Some(v) { parts.push(v.merge_style(zrowui_ui.Style.new().margin_right(k.size.segment_pad - 1.0f32))) }
+    let frame = input_frame<Msg>(k, p, k.shape.input, move parts).merge_style(zrowui_ui.Style.new().height(k.size.control + top))
+    if mode is .Stacked {
+        let props = FieldProps.new(p.label)
+        props.invalid = .Some(p.invalid)
+        return field<Msg>(k, props, move frame)
+    }
+    frame
+}
+
+@derive(Copy, Eq, Show)
+pub enum InputCopyStatus { Idle, Copied, Error }
+@derive(Copy, Eq, Show)
+pub enum InputCopyVariant { Icon, Button }
+
+pub struct InputCopyProps {
+    pub id: str
+    pub value: str
+    pub label: str
+    pub variant: InputCopyVariant
+    pub status: InputCopyStatus
+    /// Puts the action before the value.
+    pub leading: bool
+    pub disabled: bool
+}
+
+pub fn InputCopyProps.new(id: str, value: str) -> InputCopyProps {
+    InputCopyProps { id: id.clone(), value: value.clone(), label: "", variant: .Icon, status: .Idle, leading: false, disabled: false }
+}
+pub fn InputCopyProps.with_label(move p: InputCopyProps, label: str) -> InputCopyProps { p.label = label.clone(); p }
+pub fn InputCopyProps.with_variant(move p: InputCopyProps, v: InputCopyVariant) -> InputCopyProps { p.variant = v; p }
+pub fn InputCopyProps.with_status(move p: InputCopyProps, status: InputCopyStatus) -> InputCopyProps { p.status = status; p }
+pub fn InputCopyProps.with_leading(move p: InputCopyProps, on: bool) -> InputCopyProps { p.leading = on; p }
+pub fn InputCopyProps.with_disabled(move p: InputCopyProps, on: bool) -> InputCopyProps { p.disabled = on; p }
+
+pub fn input_copy<Msg>(k: Kit, id: str, value: str, variant: InputCopyVariant, status: InputCopyStatus, move copy: Option<Msg>) -> zrowui_ui.View<Msg> {
+    input_copy_row<Msg>(k, InputCopyProps.new(id, value).with_variant(variant).with_status(status), move copy)
+}
+
+/// The whole row is one button: no frame, the value tints on hover as if it were selected.
+/// Hosts write the clipboard, set `status` and return it to `.Idle` after two seconds.
+pub fn input_copy_row<Msg>(k: Kit, p: InputCopyProps, move copy: Option<Msg>) -> zrowui_ui.View<Msg> {
+    let (word, title, glyph) = match p.status {
+        .Idle => ("Copy", "Copy to clipboard", IconName.Copy),
+        .Copied => ("Copied", "Copied", IconName.Check),
+        .Error => ("Failed", "Copy failed", IconName.X),
+    }
+    let rest = match p.status { .Idle => k.theme.muted_foreground, .Copied => k.theme.foreground, .Error => invalid_ink(k) }
+    let live = copy.is_some() && !p.disabled
+    let lit = if p.status is .Error { rest } else { k.theme.foreground }
+    let line = zrowui_ui.text<Msg>(p.value, text_style(k, .Body, k.theme.foreground).mono().no_wrap().ellipsis().min_width(0.0f32).flex_shrink(1.0f32))
+        .with_transition(tween(.Fast))
+    if live { line = line.when_group("copy", .Hovered, zrowui_ui.Style.new().background_color(alpha_f(k.theme.focus, 0.2f32))) }
+    let px = half(14.0f32 * k.scale)
+    let mark = icon_swap<Msg>(.Fast, word, thickening_icon<Msg>(glyph, px, rest, p.status != .Idle, if live { "copy" } else { "" }))
+    let cell = zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).flex_shrink(0.0f32).gap(6.0f32 * k.scale), [
+        zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().size(px, px).flex_shrink(0.0f32), [move mark]),
+    ])
+    if p.variant is .Button {
+        // The longest word holds the width, so the value does not move when the result arrives.
+        let room = zrowui_ui.text<Msg>("Copied", text_style(k, .Caption, rest).no_wrap().opacity(0.0f32)).with_ax_label("").with_ax_role(0u16)
+        let shown = zrowui_ui.text<Msg>(word, text_style(k, .Caption, rest).no_wrap().position(.Absolute).left(0.0f32).top(0.0f32))
+            .with_transition(tween(.Fast))
+        if live { shown = shown.when_group("copy", .Hovered, zrowui_ui.Style.new().color(lit)) }
+        cell = cell.child(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new(), [move room, move shown]))
+    }
+    let kids: Vec<zrowui_ui.View<Msg>> = if p.leading { [move cell, move line] } else { [move line, move cell] }
+    let name = if p.label.is_empty() { p.value.clone() } else { p.label.clone() }
+    let style = zrowui_ui.Style.new().height(k.size.control).align_items(.Center).gap(k.size.gap).padding_xy(6.0f32 * k.scale, 0.0f32)
+        .border_radius(k.shape.input).min_width(0.0f32).max_width_pct(100.0f32).align_self(.Start)
+    let row = zrowui_ui.row<Msg>(style, move kids).group("copy").with_test_id(p.id).with_role("button")
+        .with_ax_label(if p.status is .Idle { "Copy $name" } else { title.clone() })
+    if move copy is .Some(msg) && live {
+        row = row.on_click(move msg).with_focusable(true).merge_style(zrowui_ui.Style.new().cursor(.Pointer))
+            .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus))
+        if p.variant is .Icon { row = row.tooltip(title, zrowui_ui.AnchoredPlacement.above().offset(2.0f32)) }
+    } else { row = row.with_disabled(true).with_focusable(false).merge_style(zrowui_ui.Style.new().opacity(0.5f32)) }
+    if p.label.is_empty() { return row }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(2.0f32 * k.scale).min_width(0.0f32), [
+        text<Msg>(k, p.label, .Body, k.theme.muted_foreground).merge_style(zrowui_ui.Style.new().padding_xy(6.0f32 * k.scale, 0.0f32)), move row,
+    ])
+}

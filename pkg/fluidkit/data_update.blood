@@ -1,0 +1,704 @@
+namespace zrowui_fluidkit
+
+pub enum TableMsg {
+    Sort(u64)
+    Select(str)
+    All
+    ClearSelection
+    Highlight(str)
+    Leave(str)
+    Expand(str)
+    Search
+    FilterText(u64)
+    Filter(u64, DataFilter)
+    ClearFilters
+    Page(u64)
+    PageSize(u64)
+    Edit(str, u64)
+    Draft
+    Pick(str)
+    Commit
+    Cancel
+    DropRow(str)
+    MoveRow(str, bool)
+    DropColumn(u64)
+    Resize(u64, f32)
+    Hide(u64)
+    Panel(DataPanel)
+    ViewName
+    SaveView
+    Restore(u64)
+    /// Puts the keyboard on a cell.
+    At(str, u64)
+    /// Columns and rows to go, and whether the selection reaches along.
+    Move(i32, i32, bool)
+    /// To the first or last column, and with the second one to the first or last row.
+    Edge(bool, bool)
+    /// To the next or, with `true`, the previous cell, over the ends of rows.
+    NextCell(bool)
+    /// Enter: edits, ticks, opens a branch or selects.
+    OpenCell
+    /// A letter on a cell starts editing it with that letter.
+    Type
+    CommitMove(i32, i32)
+    /// The editor of this cell lost the focus.
+    Blurred(str, u64)
+    Toggle(str, u64)
+    SelectCursor
+    FocusGrid
+    BlurGrid
+    Escape
+    Calendar(DateAction)
+    OpenMenu(DataMenu)
+    /// The list of rules inside the open filter.
+    OpenRule(u64)
+    Menu(MenuAction)
+    MoveColumn(u64, bool)
+    Pin(u64)
+    Measured(u64)
+    ResizeStart(u64)
+    ResizeDrag
+    ResizeEnd
+    Nudge(u64, f32)
+    CarryOver(DataLanding)
+    CarryLeave
+    Scrolled
+    EditFilter(Option<u64>)
+    ToggleOption(u64, str)
+    FilterBound(bool)
+    FilterDay(bool)
+}
+
+fn data_set_selected(mut selected: Set<str>, id: str, on: bool) {
+    if on { let _ = selected.insert(id.clone()) } else { let _ = selected.remove(id) }
+}
+
+fn data_row_index(t: DataTable, id: str) -> Option<u64> {
+    for i in 0u64..t.rows.len() { if t.rows[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn data_select(mut t: DataTable, id: str, extend: bool) {
+    let p = t.project()
+    if extend && !t.anchor.is_empty() && t.anchor != id {
+        let active = false
+        let range: Vec<u64> = []
+        for i in p.rows {
+            let edge = t.rows[i].id == id || t.rows[i].id == t.anchor
+            if active || edge { range.push(i) }
+            if edge && active {
+                for j in range { data_set_selected(mut t.selected, t.rows[j].id, true) }
+                return
+            }
+            if edge { active = true }
+        }
+    }
+    if data_row_index(t, id) is .Some(i) {
+        let on = !t.selected.contains(id)
+        t.anchor = id.clone()
+        let end = i + 1u64
+        while end < t.rows.len() && t.rows[end].depth > t.rows[i].depth { end += 1u64 }
+        for j in p.filtered {
+            if j >= i && j < end { data_set_selected(mut t.selected, t.rows[j].id, on) }
+        }
+    }
+}
+
+/// Reorder a flat list in source order, regardless of selection order.
+pub fn move_data_rows(mut rows: Vec<DataRow>, ids: Set<str>, target: str, after: bool) {
+    if ids.is_empty() || ids.contains(target) { return }
+    let out: Vec<DataRow> = []
+    let found = false
+    for r in rows {
+        if r.depth != 0u64 { return }
+        if r.id == target {
+            found = true
+            if after { out.push(r.clone()) }
+            for other in rows { if ids.contains(other.id) { out.push(other.clone()) } }
+            if !after { out.push(r.clone()) }
+        } else if !ids.contains(r.id) { out.push(r.clone()) }
+    }
+    if found { rows = move out }
+}
+
+pub fn DataTable.can_reorder(t: DataTable) -> bool {
+    if t.view.sort.is_some() { return false }
+    for r in t.rows { if r.depth != 0u64 { return false } }
+    true
+}
+
+fn data_move(mut t: DataTable, source: str, destination: Option<str>, after: bool) {
+    if !t.can_reorder() { return }
+    let page = t.project()
+    let visible: Vec<DataRow> = []
+    let ids = Set.new<str>()
+    let group = t.selected.contains(source)
+    let cursor = page.rows.len()
+    for i in page.rows {
+        let row = t.rows[i]
+        if row.id == source { cursor = visible.len() }
+        if row.id == source || (group && t.selected.contains(row.id)) { let _ = ids.insert(row.id.clone()) }
+        visible.push(row.clone())
+    }
+    if cursor == visible.len() { return }
+    let target = ""
+    if destination is .Some(id) { target = id.clone() }
+    else {
+        while ids.contains(visible[cursor].id) {
+            if after && cursor + 1u64 == visible.len() { return }
+            if !after && cursor == 0u64 { return }
+            cursor = if after { cursor + 1u64 } else { cursor - 1u64 }
+        }
+        target = visible[cursor].id.clone()
+    }
+    // Only replace visible slots. Filtered and off-page rows keep their positions.
+    move_data_rows(mut visible, ids, target, after)
+    for j in 0u64..page.rows.len() { t.rows[page.rows[j]] = visible[j].clone() }
+    t.revision += 1u64
+}
+
+pub fn DataTable.move_column(mut t: DataTable, source: u64, target: u64) {
+    let keys = t.view.order.clone()
+    if source == target || !keys.contains(source) || !keys.contains(target) { return }
+    let seen = false
+    t.view.order.clear()
+    for c in keys {
+        if c == source { seen = true; continue }
+        if c == target && !seen { t.view.order.push(source) }
+        t.view.order.push(c)
+        if c == target && seen { t.view.order.push(source) }
+    }
+}
+
+fn data_date_valid(day: str) -> bool {
+    if day.len() != 10u64 { return false }
+    for i in 0u64..10u64 {
+        let b = day.byte(i)
+        if i == 4u64 || i == 7u64 { if b != 45u8 { return false } }
+        else if b < 48u8 || b > 57u8 { return false }
+    }
+    let year: Option<u64> = try std.num.parse_u64(day[0u64..4u64])
+    let month: Option<u64> = try std.num.parse_u64(day[5u64..7u64])
+    let date: Option<u64> = try std.num.parse_u64(day[8u64..10u64])
+    let y = year.unwrap_or(0u64)
+    let m = month.unwrap_or(0u64)
+    let d = date.unwrap_or(0u64)
+    if y == 0u64 || m < 1u64 || m > 12u64 || d < 1u64 { return false }
+    let leap = y % 4u64 == 0u64 && (y % 100u64 != 0u64 || y % 400u64 == 0u64)
+    if m == 2u64 { return d <= (if leap { 29u64 } else { 28u64 }) }
+    if m == 4u64 || m == 6u64 || m == 9u64 || m == 11u64 { return d <= 30u64 }
+    d <= 31u64
+}
+
+pub fn data_edit_value(editor: DataEditor, draft: str) -> Option<DataCellValue> {
+    let raw = draft.trim()
+    match editor {
+        .ReadOnly => .None
+        .Number => {
+            if raw.is_empty() { return .Some(.Empty) }
+            if data_number(raw) is .Some(n) { return .Some(.Number(n)) }
+            .None
+        }
+        .Date => {
+            if raw.is_empty() { return .Some(.Empty) }
+            if data_date_valid(raw) { .Some(.Text(raw.clone())) } else { .None }
+        }
+        .Select(options) => if options.contains(raw) { .Some(.Text(raw.clone())) } else { .None }
+        .Tags => {
+            let tags: Vec<str> = []
+            for item in raw.split(",") {
+                let tag = item.trim()
+                if !tag.is_empty() && !tags.contains(tag) { tags.push(tag.clone()) }
+            }
+            .Some(.Tags(move tags))
+        }
+        .Checkbox => match raw { "Yes" | "yes" | "true" | "1" => .Some(.Flag(true)), "" | "No" | "no" | "false" | "0" => .Some(.Flag(false)), _ => .None }
+        .Link => .Some(.Text(raw.clone()))
+        .Text => .Some(.Text(draft.clone()))
+    }
+}
+
+fn data_toggle(mut t: DataTable, id: str, c: u64) {
+    if c >= t.columns.len() || !(t.columns[c].editor is .Checkbox) { return }
+    if data_row_index(t, id) is .Some(i) {
+        if c >= t.rows[i].cells.len() { return }
+        let on = match t.rows[i].cells[c] { .Flag(v) => v, _ => false }
+        t.rows[i].cells[c] = .Flag(!on)
+        t.revision += 1u64
+    }
+}
+
+fn data_begin_edit(mut t: DataTable, id: str, c: u64) {
+    if c >= t.columns.len() || t.columns[c].editor is .ReadOnly { return }
+    if t.columns[c].editor is .Checkbox { data_toggle(mut t, id, c); return }
+    if data_row_index(t, id) is .Some(i) {
+        if c >= t.rows[i].cells.len() { return }
+        let draft = match t.rows[i].cells[c] {
+            .Tags(tags) => std.text.join(tags, ", ")
+            _ => cell_text(t.rows[i].cells[c])
+        }
+        let calendar: Option<DatePicker> = .None
+        if t.columns[c].editor is .Date {
+            let near = t.today ?? Date.new(2000u32, 1u32, 1u32)
+            let picker = if parse_date(draft, near) is .Some(d) { DatePicker.new("cell-date", d) } else { DatePicker.new_empty("cell-date", near) }
+            if t.today is .Some(d) { picker.today = .Some(d) }
+            calendar = .Some(move picker)
+        }
+        if t.columns[c].editor is .Select(_) {
+            t.menu = .Cell
+            t.list.update(.Open(if draft.is_empty() { .First } else { .Item(draft.clone()) }), "")
+        }
+        t.cursor = .Some(DataCursor { id: id.clone(), column: c })
+        t.editing = .Some(DataEdit { id: id.clone(), column: c, draft: move draft, error: "", calendar: move calendar })
+        t.active = false
+        t.panel = .Closed
+    }
+}
+
+fn data_commit(mut t: DataTable, chosen: Option<str>) {
+    if t.editing is .Some(edit) {
+        let c = edit.column
+        let draft = match chosen { .Some(v) => v.clone(), .None => edit.draft.clone() }
+        if c < t.columns.len() {
+            if data_row_index(t, edit.id) is .Some(i) {
+                let value = data_edit_value(t.columns[c].editor, draft)
+                if value.is_none() && t.columns[c].editor is .Date {
+                    if parse_date(draft, t.today ?? Date.new(2000u32, 1u32, 1u32)) is .Some(d) { value = .Some(.Text(d.iso())) }
+                }
+                if value is .Some(value) {
+                    if c < t.rows[i].cells.len() { t.rows[i].cells[c] = value.clone(); t.revision += 1u64 }
+                } else {
+                    let invalid = edit.clone()
+                    invalid.error = if t.columns[c].editor is .Date { "Try Jan 9 or 2027-01-09" } else { "Enter a valid ${t.columns[c].label.lower()}" }
+                    t.editing = .Some(move invalid)
+                    return
+                }
+            }
+        }
+    }
+    t.editing = .None
+    t.page = t.project().index
+}
+
+pub fn DataTable.view_name_error(t: DataTable, name: str) -> str {
+    let label = name.trim().lower()
+    if label.is_empty() { return "Enter a view name." }
+    for saved in t.views { if saved.name.lower() == label { return "A view with this name already exists." } }
+    ""
+}
+
+pub fn DataTable.save_view(mut t: DataTable, name: str) -> bool {
+    if !t.view_name_error(name).is_empty() { return false }
+    let label = name.trim()
+    t.views.push(DataSavedView { name: label.clone(), view: t.view.clone() })
+    true
+}
+
+fn data_cursor_slot(t: DataTable, p: DataPage) -> Option<u64> {
+    let .Some(at) = t.cursor else { return .None }
+    for n in 0u64..p.rows.len() { if t.rows[p.rows[n]].id == at.id { return .Some(n) } }
+    .None
+}
+
+fn step_clamped(at: u64, by: i32, count: u64) -> u64 {
+    let next = at.to_i64() + by.to_i64()
+    if next < 0i64 { 0u64 } else { std.num.min(next.to_u64(), count - 1u64) }
+}
+
+fn data_place(mut t: DataTable, p: DataPage, slot: u64, column: u64) {
+    t.cursor = .Some(DataCursor { id: t.rows[p.rows[slot]].id.clone(), column: column })
+}
+
+fn data_cursor_move(mut t: DataTable, dx: i32, dy: i32, extend: bool) {
+    let p = t.project()
+    let cols = t.visible_columns()
+    if p.rows.is_empty() || cols.is_empty() { return }
+    let .Some(slot) = data_cursor_slot(t, p) else { data_place(mut t, p, 0u64, cols[0]); return }
+    let .Some(at) = t.cursor.clone() else { return }
+    let place = 0u64
+    for i in 0u64..cols.len() { if cols[i] == at.column { place = i } }
+    if place == 0u64 && dy == 0i32 && p.branches.contains(p.rows[slot]) {
+        let open = t.expanded.contains(at.id)
+        if dx != 0i32 && open == (dx < 0i32) { data_set_selected(mut t.expanded, at.id, !open); return }
+    }
+    let to = step_clamped(slot, dy, p.rows.len())
+    data_place(mut t, p, to, cols[step_clamped(place, dx, cols.len())])
+    if !extend { return }
+    let from = slot
+    let anchored = false
+    for n in 0u64..p.rows.len() { if t.rows[p.rows[n]].id == t.anchor { from = n; anchored = true } }
+    if !anchored { t.anchor = at.id.clone() }
+    t.selected = Set.new<str>()
+    for n in std.num.min(from, to)..std.num.max(from, to) + 1u64 { let _ = t.selected.insert(t.rows[p.rows[n]].id.clone()) }
+}
+
+/// Puts the keyboard on the cells at the next build.
+fn DataTable.grab(mut t: DataTable) {
+    t.grabs += 1u64
+    t.active = true
+}
+
+fn data_close_menu(mut t: DataTable) {
+    t.menu = .Closed
+    t.list.update(.Close, "")
+}
+
+fn data_menu_pick(mut t: DataTable, id: str) {
+    let number = std.num.parse_u64(id) catch { _ => 0u64 }
+    match t.menu {
+        .Closed => {}
+        .Cell => { data_close_menu(mut t); data_commit(mut t, .Some(id.clone())); t.grab() }
+        .Columns => data_hide(mut t, number)
+        .PageSize => {
+            data_close_menu(mut t)
+            table_change(mut t, .PageSize(number), zrowui_ui.UiEvent.empty())
+        }
+        .AddFilter => { data_close_menu(mut t); data_open_filter(mut t, number) }
+        .FilterRule(c) => {
+            data_close_menu(mut t)
+            if c >= t.view.filters.len() { return }
+            t.view.filters[c] = match t.view.filters[c] {
+                .Date(_, a, b) => .Date(if number == 0u64 { .Between } else if number == 1u64 { .Before } else { .After }, a.clone(), b.clone())
+                .Options(values, _) => .Options(values.clone(), number == 1u64)
+                _ => .Text(TEXT_OPS[std.num.min(number, 7u64)], data_filter_text(t.view.filters[c]))
+            }
+            t.page = 0u64
+        }
+        .Column(c) => {
+            data_close_menu(mut t)
+            let at = 0u64
+            let cols = t.visible_columns()
+            for i in 0u64..cols.len() { if cols[i] == c { at = i } }
+            match id {
+                "asc" => { t.view.sort = .Some(TableSort { column: c, direction: .Asc }); t.view.then_by = []; t.page = 0u64 }
+                "desc" => { t.view.sort = .Some(TableSort { column: c, direction: .Desc }); t.view.then_by = []; t.page = 0u64 }
+                "clear" => { t.view.sort = .None; t.view.then_by = [] }
+                "filter" => data_open_filter(mut t, c)
+                "pin" => t.view.pinned = at + 1u64
+                "unpin" => t.view.pinned = 0u64
+                "left" => data_shift_column(mut t, c, false)
+                "right" => data_shift_column(mut t, c, true)
+                "hide" => data_hide(mut t, c)
+                _ => {}
+            }
+        }
+    }
+}
+
+fn data_shift_column(mut t: DataTable, c: u64, right: bool) {
+    let cols = t.visible_columns()
+    for i in 0u64..cols.len() {
+        if cols[i] != c { continue }
+        if right && i + 1u64 < cols.len() { t.move_column(c, cols[i + 1u64]) }
+        if !right && i > 0u64 { t.move_column(c, cols[i - 1u64]) }
+        return
+    }
+}
+
+fn data_hide(mut t: DataTable, c: u64) {
+    if c >= t.columns.len() || !t.columns[c].hideable { return }
+    if t.view.hidden.contains(c) { t.view.hidden = [i for i in t.view.hidden if i != c] }
+    else if t.visible_columns().len() > 1u64 { t.view.hidden.push(c) }
+}
+
+/// Opens the filter of a column with the rule its editor calls for.
+fn data_open_filter(mut t: DataTable, c: u64) {
+    if c >= t.columns.len() { return }
+    if t.view.filters[c] is .Any {
+        t.view.filters[c] = match t.columns[c].editor {
+            .Number => .Number(.None, .None)
+            .Date => .Date(.Between, "", "")
+            .Select(_) | .Tags | .Checkbox => .Options([], false)
+            _ => .Text(.Contains, "")
+        }
+    }
+    t.filter_drafts = match t.view.filters[c] {
+        .Number(lo, hi) => (if lo is .Some(n) { plain_number(n) } else { "" }, if hi is .Some(n) { plain_number(n) } else { "" })
+        .Date(_, a, b) => (a.clone(), b.clone())
+        _ => ("", "")
+    }
+    t.filtering = .Some(c)
+}
+
+fn data_close_filter(mut t: DataTable) {
+    if t.filtering is .Some(c) { if c < t.view.filters.len() && !t.view.filters[c].is_active() { t.view.filters[c] = .Any } }
+    t.filtering = .None
+}
+
+pub fn update_data_table(mut t: DataTable, move msg: TableMsg, ev: zrowui_ui.UiEvent) {
+    let picks = match msg { .Select(_) | .SelectCursor | .OpenCell | .Move(_, _, true) | .All | .ClearSelection | .Escape => true, _ => false }
+    if picks { t.picks += 1u64 }
+    table_change(mut t, move msg, ev)
+    t.remember()
+}
+
+fn table_change(mut t: DataTable, move msg: TableMsg, ev: zrowui_ui.UiEvent) {
+    match msg {
+        .At(id, c) => {
+            data_commit(mut t, .None)
+            t.cursor = .Some(DataCursor { id: id.clone(), column: c })
+            t.grab()
+            return
+        }
+        .Move(dx, dy, extend) => { data_cursor_move(mut t, dx, dy, extend); return }
+        .Edge(last, table) => {
+            let far = if last { 1_000_000_000i32 } else { -1_000_000_000i32 }
+            let cols = t.visible_columns()
+            let p = t.project()
+            if cols.is_empty() || p.rows.is_empty() { return }
+            let slot = data_cursor_slot(t, p) ?? 0u64
+            if table { slot = step_clamped(slot, far, p.rows.len()) }
+            data_place(mut t, p, slot, cols[step_clamped(0u64, far, cols.len())])
+            return
+        }
+        .NextCell(back) => {
+            let p = t.project()
+            let cols = t.visible_columns()
+            let .Some(slot) = data_cursor_slot(t, p) else { return }
+            let .Some(at) = t.cursor.clone() else { return }
+            let place = slot * cols.len()
+            for i in 0u64..cols.len() { if cols[i] == at.column { place += i } }
+            place = step_clamped(place, if back { -1i32 } else { 1i32 }, p.rows.len() * cols.len())
+            data_place(mut t, p, place / cols.len(), cols[place % cols.len()])
+            t.grab()
+            return
+        }
+        .OpenCell => {
+            let .Some(at) = t.cursor.clone() else { return }
+            if at.column < t.columns.len() && !(t.columns[at.column].editor is .ReadOnly) { data_begin_edit(mut t, at.id, at.column); return }
+            let branch = false
+            if data_row_index(t, at.id) is .Some(i) { branch = i + 1u64 < t.rows.len() && t.rows[i + 1u64].depth > t.rows[i].depth }
+            if branch { data_set_selected(mut t.expanded, at.id, !t.expanded.contains(at.id)) }
+            else { data_select(mut t, at.id, false) }
+            return
+        }
+        .Type => {
+            let .Some(at) = t.cursor.clone() else { return }
+            if t.editing.is_some() || ev.value.trim().is_empty() || at.column >= t.columns.len() { return }
+            let typed = match t.columns[at.column].editor { .ReadOnly | .Checkbox | .Select(_) => false, _ => true }
+            if !typed { return }
+            data_begin_edit(mut t, at.id, at.column)
+            if t.editing.clone() is .Some(edit) { edit.draft = ev.value.clone(); t.editing = .Some(move edit) }
+            return
+        }
+        .CommitMove(dx, dy) => {
+            // Tab leaves the field first, and that has committed the draft already.
+            data_commit(mut t, .None)
+            if t.editing.is_none() { data_cursor_move(mut t, dx, dy, false); t.grab() } else { t.grabs += 1u64 }
+            return
+        }
+        .Blurred(id, c) => {
+            let .Some(edit) = t.editing else { return }
+            if edit.id != id || edit.column != c { return }
+            // Into the calendar, or to somewhere else, and that press commits by itself.
+            if edit.calendar.is_none() { data_commit(mut t, .None) }
+            return
+        }
+        .Toggle(id, c) => { t.cursor = .Some(DataCursor { id: id.clone(), column: c }); data_toggle(mut t, id, c); t.grab(); return }
+        .SelectCursor => {
+            let .Some(at) = t.cursor.clone() else { return }
+            data_select(mut t, at.id, false)
+            return
+        }
+        .FocusGrid => {
+            t.active = true
+            if t.cursor.is_none() && t.editing.is_none() { data_cursor_move(mut t, 0i32, 0i32, false) }
+            return
+        }
+        .BlurGrid => { t.active = false; return }
+        .Escape => {
+            if t.selected.is_empty() { t.cursor = .None } else { t.selected = Set.new<str>(); t.anchor = "" }
+            return
+        }
+        .Calendar(action) => {
+            let .Some(edit) = t.editing.clone() else { return }
+            let .Some(picker) = edit.calendar.clone() else { return }
+            picker.update(action)
+            let picked = match action { .Pick(_) | .SelectFocused | .JumpToday => true, _ => false }
+            if picked { data_commit(mut t, .Some(picker.selected.iso())); t.grab(); return }
+            if action is .MoveDays(_) { edit.draft = picker.focused.iso(); edit.error = "" }
+            edit.calendar = .Some(move picker)
+            t.editing = .Some(move edit)
+            return
+        }
+        .OpenMenu(menu) => {
+            data_close_filter(mut t)
+            t.editing = .None
+            t.menu = menu
+            t.list.update(if menu == .Closed { .Close } else { .Open(.First) }, "")
+            return
+        }
+        .OpenRule(c) => { t.menu = .FilterRule(c); t.list.update(.Open(.First), ""); return }
+        .Menu(action) => {
+            match action {
+                .Pick(id) => data_menu_pick(mut t, id)
+                .Close => { if t.menu == .Cell { t.editing = .None; t.grab() }; data_close_menu(mut t) }
+                _ => t.list.update(action, ev.value)
+            }
+            return
+        }
+        .MoveColumn(c, right) => { data_shift_column(mut t, c, right); return }
+        .Pin(count) => { t.view.pinned = count; return }
+        .Measured(c) => { if c < t.measured.len() { t.measured[c] = ev.box_w }; return }
+        .ResizeStart(c) => {
+            if c >= t.columns.len() { return }
+            let now = if t.view.widths[c] > 0.0f32 { t.view.widths[c] } else if t.measured[c] > 0.0f32 { t.measured[c] } else { std.f32.max(64.0f32, t.columns[c].width) }
+            t.resizing = .Some(DataResize { column: c, x: ev.x, width: now })
+            return
+        }
+        .ResizeDrag => {
+            if t.resizing is .Some(r) { t.view.widths[r.column] = std.f32.max(64.0f32, std.f32.round(r.width + ev.x - r.x)) }
+            return
+        }
+        .ResizeEnd => { t.resizing = .None; return }
+        .Nudge(c, by) => {
+            if c >= t.columns.len() { return }
+            let now = if t.view.widths[c] > 0.0f32 { t.view.widths[c] } else { std.f32.max(t.measured[c], t.columns[c].width) }
+            t.view.widths[c] = std.f32.max(64.0f32, std.f32.round(now + by))
+            return
+        }
+        .CarryOver(at) => {
+            t.landing = if at is .Row(id, _) { .Row(id.clone(), ev.local_y >= ev.box_h * 0.5f32) } else { at.clone() }
+            return
+        }
+        .CarryLeave => { t.landing = .Nowhere; return }
+        .Scrolled => { t.scroll = (ev.scroll_x, ev.scroll_y); t.view_height = ev.view_h; return }
+        .EditFilter(which) => {
+            data_close_filter(mut t)
+            t.editing = .None
+            if which is .Some(c) { data_open_filter(mut t, c) }
+            return
+        }
+        .ToggleOption(c, value) => {
+            if c >= t.view.filters.len() { return }
+            let values: Vec<str> = []
+            let exclude = false
+            if t.view.filters[c] is .Options(v, x) { values = v.clone(); exclude = x }
+            if values.contains(value) { values = [v.clone() for v in values if v != value] } else { values.push(value.clone()) }
+            t.view.filters[c] = .Options(move values, exclude)
+            t.page = 0u64
+            return
+        }
+        .FilterBound(high) => {
+            let .Some(c) = t.filtering else { return }
+            let (lo, hi) = t.filter_drafts.clone()
+            if high { hi = ev.value.clone() } else { lo = ev.value.clone() }
+            t.view.filters[c] = .Number(data_number(lo), data_number(hi))
+            t.filter_drafts = (move lo, move hi)
+            t.page = 0u64
+            return
+        }
+        .FilterDay(end) => {
+            let .Some(c) = t.filtering else { return }
+            let (from, to) = t.filter_drafts.clone()
+            if end { to = ev.value.clone() } else { from = ev.value.clone() }
+            let near = t.today ?? Date.new(2000u32, 1u32, 1u32)
+            let a = if parse_date(from, near) is .Some(d) { d.iso() } else { "" }
+            let b = if parse_date(to, near) is .Some(d) { d.iso() } else { "" }
+            let op: DataDateOp = match t.view.filters[c] { .Date(op, _, _) => op, _ => .Between }
+            t.view.filters[c] = .Date(op, move a, move b)
+            t.filter_drafts = (move from, move to)
+            t.page = 0u64
+            return
+        }
+        .Highlight(id) => { t.highlight = id.clone(); return }
+        .Leave(id) => { if t.highlight == id { t.highlight = "" }; return }
+        .Select(id) => { data_select(mut t, id, ev.shift); return }
+        .ClearSelection => { t.selected = Set.new<str>(); t.anchor = ""; return }
+        .All => {
+            let p = t.project()
+            for i in p.filtered { data_set_selected(mut t.selected, t.rows[i].id, p.checked != p.filtered.len()) }
+            return
+        }
+        .Expand(id) => {
+            let open = !t.expanded.contains(id)
+            data_set_selected(mut t.expanded, id, open)
+            t.editing = .None
+            return
+        }
+        .Sort(c) => {
+            if c >= t.columns.len() || !t.columns[c].sortable { return }
+            if ev.shift && t.view.sort.is_some() {
+                let first = false
+                if t.view.sort is .Some(old) { first = old.column == c }
+                if !first {
+                    let direction: SortDirection = .Asc
+                    for s in t.view.then_by { if s.column == c && s.direction == .Asc { direction = .Desc } }
+                    t.view.then_by = [s for s in t.view.then_by if s.column != c]
+                    t.view.then_by.push(TableSort { column: c, direction: direction })
+                    t.page = 0u64
+                    return
+                }
+            }
+            t.view.then_by = []
+            let direction: SortDirection = .Asc
+            if t.view.sort is .Some(old) { if old.column == c && old.direction == .Asc { direction = .Desc } }
+            t.view.sort = .Some(TableSort { column: c, direction: direction })
+            t.page = 0u64
+        }
+        .Page(index) => { let count = t.project().count; t.page = if index >= count { count - 1u64 } else { index } }
+        .PageSize(size) => {
+            if size == 0u64 { return }
+            t.page = t.project().index * t.page_size / size
+            t.page_size = size
+        }
+        .Search => { t.view.search = ev.value.clone(); t.page = 0u64 }
+        .FilterText(c) => {
+            if c < t.columns.len() {
+                let op: DataTextOp = match t.view.filters[c] { .Text(op, _) => op, _ => .Contains }
+                t.view.filters[c] = if ev.value.is_empty() && t.filtering != .Some(c) { .Any } else { .Text(op, ev.value.clone()) }
+                t.page = 0u64
+            }
+        }
+        .Filter(c, f) => { if c < t.columns.len() { t.view.filters[c] = f.clone(); t.page = 0u64 } }
+        .ClearFilters => {
+            t.view.search = ""
+            t.view.search_column = .None
+            for c in 0u64..t.columns.len() { t.view.filters[c] = .Any }
+            t.filtering = .None
+            t.page = 0u64
+        }
+        .Edit(id, c) => { data_begin_edit(mut t, id, c); return }
+        .Draft => {
+            if t.editing is .Some(edit) {
+                let next = edit.clone()
+                next.draft = ev.value.clone()
+                next.error = ""
+                t.editing = .Some(move next)
+            }
+            return
+        }
+        .Commit => { data_commit(mut t, .None); return }
+        .Pick(value) => { data_commit(mut t, .Some(value.clone())); return }
+        .Cancel => { t.panel = .Closed; if t.editing.is_some() { t.grab() } }
+        .DropRow(id) => { t.landing = .Nowhere; data_move(mut t, ev.drag_data, .Some(id.clone()), ev.local_y >= ev.box_h * 0.5f32) }
+        .MoveRow(id, down) => { data_move(mut t, id, .None, down) }
+        .DropColumn(c) => {
+            t.landing = .Nowhere
+            let source: Option<u64> = try std.num.parse_u64(ev.drag_data)
+            if source is .Some(index) { t.move_column(index, c) }
+        }
+        .Resize(c, width) => {
+            if c < t.columns.len() && std.f32.is_finite(width) {
+                t.view.widths[c] = if width == 0.0f32 { 0.0f32 } else if width < 64.0f32 { 64.0f32 } else { width }
+            }
+        }
+        .Hide(c) => data_hide(mut t, c)
+        .Panel(panel) => { t.panel = panel.clone() }
+        .ViewName => { t.panel = .Save(ev.value.clone()) }
+        .SaveView => {
+            if t.panel is .Save(name) {
+                let label = name.clone()
+                if t.save_view(label) { t.panel = .Closed }
+            }
+        }
+        .Restore(i) => {
+            if i >= t.views.len() { return }
+            t.view = t.views[i].view.clone()
+            t.panel = .Closed
+            t.page = 0u64
+        }
+    }
+    t.highlight = ""
+    t.editing = .None
+}

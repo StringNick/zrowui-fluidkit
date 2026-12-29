@@ -1,0 +1,46 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum SpringTier { Fast, Moderate, Slow }
+
+@derive(Copy, Eq, Show)
+pub struct SpringSpec {
+    pub duration_ms: u16
+    pub bounce: f32
+    pub exit_ms: u16
+}
+
+pub fn spring_spec(tier: SpringTier) -> SpringSpec {
+    match tier {
+        .Fast => SpringSpec { duration_ms: 80u16, bounce: 0.0f32, exit_ms: 60u16 }
+        .Moderate => SpringSpec { duration_ms: 160u16, bounce: 0.0f32, exit_ms: 120u16 }
+        .Slow => SpringSpec { duration_ms: 240u16, bounce: 0.12f32, exit_ms: 160u16 }
+    }
+}
+
+pub fn spring(tier: SpringTier) -> zrowui_engine.Transition {
+    let t = spring_spec(tier)
+    zrowui_engine.Transition.spring(t.duration_ms.to_u32(), t.bounce)
+}
+
+pub fn tween(tier: SpringTier) -> zrowui_engine.Transition {
+    zrowui_engine.Transition.ease_out(spring_spec(tier).duration_ms)
+}
+
+pub fn fade() -> zrowui_engine.Transition { tween(.Fast).only(zrowui_engine.MOTION_OPACITY) }
+
+pub fn exit_tween(tier: SpringTier) -> zrowui_engine.Transition {
+    zrowui_engine.Transition.ease_in(spring_spec(tier).exit_ms)
+}
+
+pub fn exit_for(tier: SpringTier) -> zrowui_engine.ExitMotion {
+    zrowui_engine.ExitMotion.fade(exit_tween(tier))
+}
+
+/// Key the glyph by identity so its predecessor can leave in the same slot.
+pub fn icon_swap<Msg>(tier: SpringTier, key: str, move glyph: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    glyph.with_key(key)
+        .with_transition(tween(tier).only(zrowui_engine.MOTION_OPACITY | zrowui_engine.MOTION_TRANSFORM))
+        .with_enter(zrowui_engine.EnterMotion.fade().from_scale(0.6f32))
+        .with_exit(exit_for(tier).to_scale(0.6f32))
+}

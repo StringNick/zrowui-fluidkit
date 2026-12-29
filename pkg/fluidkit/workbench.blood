@@ -1,0 +1,127 @@
+namespace zrowui_fluidkit
+
+pub fn toolbar<Msg>(k: Kit, move children: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(k.size.segment_pad).align_items(.Center).flex_wrap(.Wrap), move children)
+        .with_role("toolbar").roving(.Horizontal)
+}
+
+pub fn pane_header<Msg>(k: Kit, title: str, move actions: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().padding_xy(k.size.px, k.size.item_py + 4.0f32).gap(k.size.gap)
+        .align_items(.Center).flex_wrap(.Wrap).min_width(0.0f32), [
+        text<Msg>(k, title, .Subtitle, k.theme.foreground), zrowui_ui.spacer<Msg>(1.0f32), toolbar<Msg>(k, move actions),
+    ])
+}
+
+pub fn status_bar_segment<Msg>(k: Kit, glyph: IconName, label: str, ink: zrowui_core_tree.Color) -> zrowui_ui.View<Msg> {
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(6.0f32).align_items(.Center), [icon<Msg>(glyph, k.size.icon, ink), text<Msg>(k, label, .Caption, ink)])
+}
+
+pub fn status_bar<Msg>(k: Kit, move children: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().padding_xy(k.size.px, 6.0f32).min_height(30.0f32).gap(k.size.px)
+        .border_top(1.0f32, k.theme.border).background_color(k.theme.surface2).align_items(.Center).flex_wrap(.Wrap), move children)
+}
+
+pub fn empty_state<Msg>(k: Kit, glyph: IconName, title: str, hint: str, move actions: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    let items: Vec<zrowui_ui.View<Msg>> = [
+        icon<Msg>(glyph, 24.0f32, k.theme.muted_foreground),
+        text<Msg>(k, title, .Subtitle, k.theme.foreground),
+        text<Msg>(k, hint, .Caption, k.theme.muted_foreground),
+    ]
+    if !actions.is_empty() { items.push(toolbar<Msg>(k, move actions)) }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().padding(24.0f32).gap(k.size.gap).min_width(0.0f32)
+        .align_items(.Center).justify_content(.Center).flex_grow(1.0f32), move items)
+}
+
+pub fn list_row<Msg>(k: Kit, glyph: IconName, title: str, detail: str, selected: bool) -> zrowui_ui.View<Msg> {
+    let ink = if selected { k.theme.foreground } else { k.theme.muted_foreground }
+    let style = zrowui_ui.Style.new().min_height(k.size.control).padding_xy(k.size.item_px, k.size.item_py)
+        .gap(k.size.gap).align_items(.Center).border_radius(k.shape.item).min_width(0.0f32)
+    if selected { style = style.background_color(k.theme.active) }
+    let lines: Vec<zrowui_ui.View<Msg>> = [weight_label<Msg>(k, title, .Body, ink, selected)]
+    if !detail.is_empty() {
+        // Read on the fill of the choice, with the pointer on it as well.
+        let quiet = if selected { quiet_on(k.theme, over(over(k.surface(), k.theme.active), k.theme.hover)) } else { k.theme.muted_foreground }
+        lines.push(text<Msg>(k, detail, .Caption, quiet))
+    }
+    zrowui_ui.row<Msg>(style, [icon<Msg>(glyph, k.size.icon, ink), zrowui_ui.col<Msg>(zrowui_ui.Style.new().min_width(0.0f32).flex_grow(1.0f32), move lines)])
+        .with_ax_label(title).with_state(.Selected, selected)
+}
+
+pub fn result_row<Msg>(k: Kit, title: str, detail: str, selected: bool, move msg: Msg) -> zrowui_ui.View<Msg> {
+    list_row<Msg>(k, .FileText, title, detail, selected)
+        .merge_style(zrowui_ui.Style.new().padding_xy(k.size.px, k.size.item_py + 4.0f32).border_radius(0.0f32)
+            .cursor(.Pointer).hover_bg(k.theme.hover).press_bg(k.theme.active))
+        .with_focusable(true).when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, -2.0f32, k.theme.focus))
+        .on_click(move msg).with_transition(spring(.Fast))
+}
+
+pub fn workbench_sidebar<Msg>(k: Kit, width: f32, move items: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().width(width).max_width_pct(100.0f32).flex_shrink(0.0f32)
+        .padding(k.size.item_px).gap(2.0f32).background_color(k.theme.surface2).min_width(0.0f32), move items)
+        .below(520.0f32, zrowui_ui.Style.new().width_pct(100.0f32))
+}
+
+pub fn workbench_action_band<Msg>(k: Kit, move actions: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    toolbar<Msg>(k, move actions).merge_style(zrowui_ui.Style.new().padding_xy(k.size.px, k.size.item_py + 4.0f32)
+        .gap(k.size.gap).justify_content(.End).align_items(.Center).border_top(1.0f32, k.theme.border))
+}
+
+pub fn workbench_body<Msg>(k: Kit, move children: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().background_color(k.surface()).min_width(0.0f32).flex_grow(1.0f32), move children)
+}
+
+pub fn workbench_panel<Msg>(k: Kit, move children: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    workbench_body<Msg>(k, move children).merge_style(zrowui_ui.Style.new().clip(true)
+        .border_radius(k.shape.container).border(1.0f32, k.theme.border))
+}
+
+pub fn sidebar_workspace_header<Msg>(k: Kit, label: str, glyph: IconName) -> zrowui_ui.View<Msg> {
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(k.size.gap).padding(k.size.item_px).align_items(.Center), [
+        icon<Msg>(glyph, k.size.icon, k.theme.foreground), text<Msg>(k, label, .Subtitle, k.theme.foreground),
+    ])
+}
+
+pub fn sidebar_search_field<Msg>(k: Kit, id: u32, query: str, move change: Msg) -> zrowui_ui.View<Msg> {
+    zrowui_ui.text_input<Msg>(id, query, "Search", text_style(k, .Body, k.theme.foreground).padding_xy(k.size.item_px, 0.0f32)
+        .height(k.size.control).background_color(k.theme.hover).border_radius(k.shape.input).focus_border(k.theme.focus))
+        .on_change(move change).with_ax_label("Search")
+}
+
+pub fn sidebar_user_footer<Msg>(k: Kit, name: str, detail: str) -> zrowui_ui.View<Msg> {
+    list_row<Msg>(k, .User, name, detail, false)
+        .merge_style(zrowui_ui.Style.new().border_top(1.0f32, k.theme.border).border_radius(0.0f32).padding_xy(k.size.item_px, k.size.item_py + 4.0f32))
+}
+
+pub fn sidebar<Msg>(k: Kit, width: f32, move header: zrowui_ui.View<Msg>, move body: zrowui_ui.View<Msg>, move footer: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    workbench_sidebar<Msg>(k, width, [move header, move body, zrowui_ui.spacer<Msg>(1.0f32), move footer]).with_role("navigation")
+}
+
+pub fn sidebar_app<Msg>(k: Kit, move nav: zrowui_ui.View<Msg>, move content: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    let sep = zrowui_ui.box_view<Msg>(
+        zrowui_ui.Style.new().width(1.0f32).flex_shrink(0.0f32).background_color(k.theme.border),
+        [],
+    ).below(520.0f32, zrowui_ui.Style.new().width_pct(100.0f32).height(1.0f32))
+    zrowui_ui.row<Msg>(
+        zrowui_ui.Style.new().clip(true).border_radius(k.shape.container).border(1.0f32, k.theme.border)
+            .background_color(k.surface()).min_width(0.0f32),
+        [move nav, move sep, move content],
+    ).below(520.0f32, zrowui_ui.Style.new().flex_col()).with_layout_transition(spring(.Moderate))
+}
+
+pub fn board_column<Msg>(k: Kit, title: str, move cards: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    let count = cards.len()
+    let header = pane_header<Msg>(k, title, [text<Msg>(k, "$count", .Caption, k.theme.muted_foreground)])
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(220.0f32).min_width(0.0f32).padding(6.0f32)
+        .background_color(k.theme.hover).border(1.0f32, k.theme.border).border_radius(k.shape.container), [move header,
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(k.size.gap).min_height(88.0f32), move cards),
+    ])
+}
+
+pub fn board_card<Msg>(k: Kit, id: str, title: str, owner: str, move action: Msg) -> zrowui_ui.View<Msg> {
+    elevated<Msg>(k, 2u32, .None, [text<Msg>(k, title, .Subtitle, k.theme.foreground), status_bar_segment<Msg>(k, .User, owner, k.theme.muted_foreground)])
+        .merge_style(zrowui_ui.Style.new().padding(k.size.px).gap(k.size.px).cursor(.Pointer).press_bg(k.theme.active)
+            .border_radius(nested_radius(k.shape.container, 6.0f32, 0.0f32)))
+        .with_focusable(true).when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 2.0f32, k.theme.focus))
+        .with_role("button").with_ax_label(title).with_key(id).with_test_id(id).on_click(move action)
+        .with_layout_id_transition(id, spring(.Moderate))
+}

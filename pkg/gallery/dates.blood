@@ -1,0 +1,315 @@
+namespace fluid_gallery
+
+pub struct DatesState {
+    pub grid: zrowui_fluidkit.DatePicker
+    pub stay: zrowui_fluidkit.DatePicker
+    pub fares: zrowui_fluidkit.DatePicker
+    pub weeks: zrowui_fluidkit.DatePicker
+    pub sunday: zrowui_fluidkit.DatePicker
+    pub date: zrowui_fluidkit.DatePicker
+    pub period: zrowui_fluidkit.DatePicker
+    pub bounded: zrowui_fluidkit.DatePicker
+    pub empty: zrowui_fluidkit.DatePicker
+    pub color: zrowui_fluidkit.ColorPicker
+    pub fill: zrowui_fluidkit.ColorPicker
+    pub stroke: zrowui_fluidkit.ColorPicker
+    pub stroke_on: bool
+    pub shade: zrowui_fluidkit.ColorPicker
+    pub hsl: zrowui_fluidkit.ColorPicker
+    pub oklch: zrowui_fluidkit.ColorPicker
+}
+
+fn day(y: u32, m: u32, d: u32) -> zrowui_fluidkit.Date { zrowui_fluidkit.Date.new(y, m, d) }
+fn days(from: zrowui_fluidkit.Date, to: zrowui_fluidkit.Date) -> zrowui_fluidkit.DateSpan { zrowui_fluidkit.DateSpan.new(from, to) }
+
+const TODAY_Y: u32 = 2026u32
+
+fn fare_of(d: zrowui_fluidkit.Date) -> u32 {
+    let weekend = if d.weekday() >= 4u32 { 60u32 } else { 0u32 }
+    118u32 + (d.serial() * 37u32) % 53u32 + weekend
+}
+
+pub fn DatesState.new() -> DatesState {
+    let today = day(TODAY_Y, 12u32, 29u32)
+    let first = day(2027u32, 1u32, 1u32)
+    let fares = [zrowui_fluidkit.DateNote { date: first.shift_days(i.to_i32()), text: "$$${fare_of(first.shift_days(i.to_i32()))}" } for i in 0u64..31u64]
+    DatesState {
+        grid: zrowui_fluidkit.DatePicker.new("dates-grid", today).with_today(today),
+        stay: zrowui_fluidkit.DatePicker.new_range("dates-stay", day(TODAY_Y, 12u32, 30u32), day(2027u32, 1u32, 4u32))
+            .with_today(today).with_months(2u32).with_bounds(.Some(today), .Some(day(2027u32, 6u32, 30u32)))
+            .with_booked([days(day(2027u32, 1u32, 8u32), day(2027u32, 1u32, 11u32)), days(day(2027u32, 1u32, 21u32), day(2027u32, 1u32, 22u32))]),
+        fares: zrowui_fluidkit.DatePicker.new("dates-fares", day(2027u32, 1u32, 13u32)).with_today(today)
+            .with_bounds(.Some(first), .Some(day(2027u32, 1u32, 31u32))).with_cell(46.0f32).with_notes(move fares),
+        weeks: zrowui_fluidkit.DatePicker.new("dates-weeks", today).with_today(today).with_week_numbers(true)
+            .with_closed([false, false, false, false, false, true, true]),
+        sunday: zrowui_fluidkit.DatePicker.new("dates-sunday", day(TODAY_Y, 12u32, 13u32)).with_today(today).with_sunday_first(true),
+        date: zrowui_fluidkit.DatePicker.new("dates-picker", today).with_today(today).with_presets([
+            zrowui_fluidkit.DatePreset.new("Today", today, today),
+            zrowui_fluidkit.DatePreset.new("Tomorrow", today.shift_days(1i32), today.shift_days(1i32)),
+            zrowui_fluidkit.DatePreset.new("Next Monday", today.start_of_week().shift_days(7i32), today.start_of_week().shift_days(7i32)),
+            zrowui_fluidkit.DatePreset.new("In two weeks", today.shift_days(14i32), today.shift_days(14i32)),
+        ]),
+        period: zrowui_fluidkit.DatePicker.new_range("dates-period", today.shift_days(-29i32), today).with_today(today).with_months(2u32).with_presets([
+            zrowui_fluidkit.DatePreset.new("Today", today, today),
+            zrowui_fluidkit.DatePreset.new("Last 7 days", today.shift_days(-6i32), today),
+            zrowui_fluidkit.DatePreset.new("Last 30 days", today.shift_days(-29i32), today),
+            zrowui_fluidkit.DatePreset.new("This month", today.month_start(), today),
+            zrowui_fluidkit.DatePreset.new("Last 3 months", today.shift_month(-3i32), today),
+            zrowui_fluidkit.DatePreset.new("This year", day(TODAY_Y, 1u32, 1u32), today),
+        ]),
+        bounded: zrowui_fluidkit.DatePicker.new("dates-bounded", today).with_today(today)
+            .with_bounds(.Some(day(TODAY_Y, 12u32, 15u32)), .Some(day(2027u32, 1u32, 10u32))),
+        empty: zrowui_fluidkit.DatePicker.new_empty("dates-empty", today).with_today(today),
+        color: zrowui_fluidkit.ColorPicker.new("dates-color", 107u8, 151u8, 255u8),
+        fill: zrowui_fluidkit.ColorPicker.new("dates-fill", 99u8, 102u8, 241u8),
+        stroke: zrowui_fluidkit.ColorPicker.new("dates-stroke", 23u8, 23u8, 23u8),
+        stroke_on: true,
+        shade: zrowui_fluidkit.ColorPicker.new("dates-shade", 99u8, 102u8, 241u8).with_alpha(0.35f64),
+        hsl: zrowui_fluidkit.ColorPicker.new("dates-hsl", 20u8, 184u8, 166u8).with_format(.Hsl).with_swatches([]),
+        oklch: zrowui_fluidkit.ColorPicker.new("dates-oklch", 244u8, 63u8, 94u8).with_format(.Oklch).with_alpha(0.7f64).with_swatches([]),
+    }
+}
+
+pub enum DatesMsg {
+    Grid(zrowui_fluidkit.DateAction),
+    Stay(zrowui_fluidkit.DateAction),
+    Fares(zrowui_fluidkit.DateAction),
+    Weeks(zrowui_fluidkit.DateAction),
+    Sunday(zrowui_fluidkit.DateAction),
+    Date(zrowui_fluidkit.DateAction),
+    Period(zrowui_fluidkit.DateAction),
+    Bounded(zrowui_fluidkit.DateAction),
+    Empty(zrowui_fluidkit.DateAction),
+    Color(zrowui_fluidkit.ColorAction),
+    Fill(zrowui_fluidkit.ColorAction),
+    Stroke(zrowui_fluidkit.ColorAction),
+    StrokeOn(bool),
+    Shade(zrowui_fluidkit.ColorAction),
+    Hsl(zrowui_fluidkit.ColorAction),
+    Oklch(zrowui_fluidkit.ColorAction),
+}
+
+pub fn update_dates(mut s: DatesState, move msg: DatesMsg, ev: zrowui_ui.UiEvent) {
+    match msg {
+        .Grid(m) => s.grid.update(m)
+        .Stay(m) => s.stay.update(m)
+        .Fares(m) => s.fares.update(m)
+        .Weeks(m) => s.weeks.update(m)
+        .Sunday(m) => s.sunday.update(m)
+        .Date(m) => s.date.update(m)
+        .Period(m) => s.period.update(m)
+        .Bounded(m) => s.bounded.update(m)
+        .Empty(m) => s.empty.update(m)
+        .Color(m) => s.color.update(m, ev)
+        .Fill(m) => s.fill.update(m, ev)
+        .Stroke(m) => s.stroke.update(m, ev)
+        .StrokeOn(on) => { s.stroke_on = on; s.stroke.open = false }
+        .Shade(m) => s.shade.update(m, ev)
+        .Hsl(m) => s.hsl.update(m, ev)
+        .Oklch(m) => s.oklch.update(m, ev)
+    }
+}
+
+/// Examples that stand beside each other and wrap when there is no room.
+fn beside_each_other(gap: f32, move kids: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(gap).flex_wrap(.Wrap).align_items(.Start), move kids)
+}
+
+fn captioned(k: zrowui_fluidkit.Kit, label: str, move content: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(6.0f32).flex_shrink(0.0f32).max_width_pct(100.0f32),
+        [zrowui_fluidkit.text<Msg>(k, label, .Caption, k.theme.muted_foreground), move content])
+}
+
+fn sheet_style(k: zrowui_fluidkit.Kit) -> zrowui_ui.Style {
+    zrowui_ui.Style.new().border(1.0f32, k.theme.border).border_radius(k.shape.container)
+}
+
+struct Meeting { at: str, name: str, place: str, tone: zrowui_fluidkit.BadgeTone }
+
+fn meetings(d: zrowui_fluidkit.Date) -> Vec<Meeting> {
+    if d.weekday() > 4u32 { return [] }
+    let all = [
+        Meeting { at: "09:30", name: "Planning", place: "Room 4", tone: .Blue },
+        Meeting { at: "11:00", name: "Design review", place: "Studio", tone: .Purple },
+        Meeting { at: "13:00", name: "Lunch with Mara", place: "Corner Café", tone: .Amber },
+        Meeting { at: "15:15", name: "Release check", place: "Video call", tone: .Emerald },
+        Meeting { at: "16:30", name: "Interview", place: "Room 2", tone: .Rose },
+    ]
+    let start = d.serial().to_u64()
+    let out: Vec<Meeting> = []
+    for i in 0u64..all.len() { if (start + i * 3u64) % 5u64 < 3u64 { out.push(all[i].clone()) } }
+    out
+}
+
+fn agenda(k: zrowui_fluidkit.Kit, d: zrowui_fluidkit.Date) -> zrowui_ui.View<Msg> {
+    let list = meetings(d)
+    let rows: Vec<zrowui_ui.View<Msg>> = [
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(2.0f32), [
+            zrowui_fluidkit.text<Msg>(k, d.short_label(TODAY_Y), .Subtitle, k.theme.foreground),
+            zrowui_fluidkit.text<Msg>(k, if list.is_empty() { "Nothing planned" } else { "${list.len()} meetings" }, .Caption, k.theme.muted_foreground),
+        ]),
+    ]
+    for m in list {
+        rows.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(12.0f32).align_items(.Center), [
+            zrowui_ui.text<Msg>(m.at, zrowui_fluidkit.text_style(k, .Body, k.theme.muted_foreground).tabular_nums().no_wrap()),
+            zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().width(3.0f32).height(32.0f32).border_radius(1.5f32).flex_shrink(0.0f32)
+                .background_color(zrowui_fluidkit.badge_tone_color(k, m.tone)), []),
+            zrowui_ui.col<Msg>(zrowui_ui.Style.new().min_width(0.0f32), [
+                zrowui_fluidkit.text<Msg>(k, m.name, .Body, k.theme.foreground),
+                zrowui_fluidkit.text<Msg>(k, m.place, .Caption, k.theme.muted_foreground),
+            ]),
+        ]))
+    }
+    if list.is_empty() {
+        rows.push(zrowui_fluidkit.text<Msg>(k, "Enjoy the quiet, or pick another day.", .Body, k.theme.muted_foreground))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(14.0f32).padding(16.0f32).flex_grow(1.0f32).flex_shrink(1.0f32).flex_basis(220.0f32), move rows)
+}
+
+fn bill_line(k: zrowui_fluidkit.Kit, name: str, value: str) -> zrowui_ui.View<Msg> {
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().justify_content(.SpaceBetween).gap(12.0f32), [
+        zrowui_fluidkit.text<Msg>(k, name, .Body, k.theme.muted_foreground),
+        zrowui_ui.text<Msg>(value, zrowui_fluidkit.text_style(k, .Body, k.theme.foreground).tabular_nums().no_wrap()),
+    ])
+}
+
+fn stay_bill(k: zrowui_fluidkit.Kit, p: zrowui_fluidkit.DatePicker) -> zrowui_ui.View<Msg> {
+    let lines: Vec<zrowui_ui.View<Msg>> = [zrowui_fluidkit.text<Msg>(k, "Cedar Cabin", .Subtitle, k.theme.foreground)]
+    let ready = false
+    if p.shown_span() is .Some(s) {
+        let nights = s.days() - 1u32
+        ready = nights > 0u32 && p.picking.is_none()
+        lines.push(zrowui_fluidkit.text<Msg>(k, s.label(TODAY_Y), .Body, k.theme.foreground))
+        lines.push(zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().height(1.0f32).background_color(k.theme.border), []))
+        if nights == 0u32 {
+            lines.push(zrowui_fluidkit.text<Msg>(k, "Now pick the day you leave.", .Body, k.theme.muted_foreground))
+        } else {
+        lines.push(bill_line(k, "$nights ${if nights == 1u32 { "night" } else { "nights" }}", "$$${nights * 142u32}"))
+        lines.push(bill_line(k, "Cleaning", "$$45"))
+        lines.push(bill_line(k, "Total", "$$${nights * 142u32 + 45u32}"))
+        }
+    }
+    lines.push(zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new("Reserve").with_disabled(!ready), .Dates(.Stay(.Leave)))
+        .merge_style(zrowui_ui.Style.new().align_self(.Stretch).margin_top(4.0f32)))
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(10.0f32).padding(16.0f32).flex_grow(1.0f32).flex_shrink(1.0f32).flex_basis(160.0f32), move lines)
+}
+
+fn flight(k: zrowui_fluidkit.Kit, d: zrowui_fluidkit.Date) -> zrowui_ui.View<Msg> {
+    let low = day(2027u32, 1u32, 1u32)
+    for i in 0i32..31i32 {
+        let next = day(2027u32, 1u32, 1u32).shift_days(i)
+        if fare_of(next) < fare_of(low) { low = next }
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(10.0f32).padding(16.0f32).flex_grow(1.0f32).flex_shrink(1.0f32).flex_basis(220.0f32), [
+        zrowui_fluidkit.text<Msg>(k, "Lisbon to Zurich", .Subtitle, k.theme.foreground),
+        zrowui_fluidkit.text<Msg>(k, d.short_label(TODAY_Y), .Body, k.theme.muted_foreground),
+        zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().height(1.0f32).background_color(k.theme.border), []),
+        bill_line(k, "Departs", "08:35"), bill_line(k, "Arrives", "12:25"), bill_line(k, "One way", "$$${fare_of(d)}"),
+        zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new("Cheapest day, $$${fare_of(low)}").with_variant(.Tertiary)
+            .with_disabled(d == low), .Dates(.Fares(.Pick(low)))).merge_style(zrowui_ui.Style.new().align_self(.Stretch).margin_top(4.0f32)),
+    ])
+}
+
+pub fn calendar_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    let d = s.dates.clone()
+    stack([
+        bare_section(k, "One day", "Pick a day to see its plan. The title opens the months and the years.",
+            zrowui_ui.row<Msg>(sheet_style(k).flex_wrap(.Wrap).padding(4.0f32), [
+                zrowui_fluidkit.month_grid<Msg>(k, d.grid, { a => .Dates(.Grid(a)) }), agenda(k, d.grid.selected),
+            ])),
+        bare_section(k, "A range over two months", "The band follows the pointer or the arrow keys. A stay cannot cross booked nights.",
+            zrowui_ui.row<Msg>(sheet_style(k).flex_wrap(.Wrap).padding(4.0f32), [
+                zrowui_fluidkit.month_grid<Msg>(k, d.stay, { a => .Dates(.Stay(a)) }), stay_bill(k, d.stay),
+            ])),
+        section(k, "Date fields", "Named choices stand beside the calendar.", beside_each_other(16.0f32, [
+            captioned(k, "Due", zrowui_fluidkit.date_picker<Msg>(k, d.date, { a => .Dates(.Date(a)) })),
+            captioned(k, "Report period", zrowui_fluidkit.date_field<Msg>(k, d.period, zrowui_fluidkit.DateFieldProps { clearable: true }, { a => .Dates(.Period(a)) })),
+            captioned(k, "Delivery, until 10 January", zrowui_fluidkit.date_picker<Msg>(k, d.bounded, { a => .Dates(.Bounded(a)) })),
+            captioned(k, "Reminder", zrowui_fluidkit.date_field<Msg>(k, d.empty, zrowui_fluidkit.DateFieldProps { clearable: true }, { a => .Dates(.Empty(a)) })),
+            captioned(k, "Without a frame", zrowui_fluidkit.date_field<Msg>(k, zrowui_fluidkit.DatePicker.new("dates-ghost", d.date.selected).with_today(d.date.selected),
+                zrowui_fluidkit.DateFieldProps { ghost: true }, { a => .Dates(.Date(a)) })),
+            captioned(k, "Missing", zrowui_fluidkit.date_field<Msg>(k, zrowui_fluidkit.DatePicker.new_empty("dates-missing", d.date.selected),
+                zrowui_fluidkit.DateFieldProps { invalid: true }, { a => .Dates(.Date(a)) })),
+            captioned(k, "Locked", zrowui_fluidkit.date_field<Msg>(k, zrowui_fluidkit.DatePicker.new("dates-locked", d.date.selected).with_today(d.date.selected),
+                zrowui_fluidkit.DateFieldProps { disabled: true }, { a => .Dates(.Date(a)) })),
+        ])),
+        bare_section(k, "Prices on the days", "Larger cells leave room for a second line.",
+            zrowui_ui.row<Msg>(sheet_style(k).flex_wrap(.Wrap).padding(4.0f32), [
+                zrowui_fluidkit.month_grid<Msg>(k, d.fares, { a => .Dates(.Fares(a)) }), flight(k, d.fares.selected),
+            ])),
+        bare_section(k, "Weeks", "Week numbers with weekends closed, and a week that starts on Sunday.", beside_each_other(24.0f32, [
+            zrowui_ui.row<Msg>(sheet_style(k), [zrowui_fluidkit.month_grid<Msg>(k, d.weeks, { a => .Dates(.Weeks(a)) })]),
+            zrowui_ui.row<Msg>(sheet_style(k), [zrowui_fluidkit.month_grid<Msg>(k, d.sunday, { a => .Dates(.Sunday(a)) })]),
+        ])),
+    ])
+}
+
+fn accent_preview(k: zrowui_fluidkit.Kit, p: zrowui_fluidkit.ColorPicker) -> zrowui_ui.View<Msg> {
+    let c = p.color()
+    let solid = p.solid()
+    let ink = zrowui_fluidkit.color_on(solid)
+    let bars = [0.35f32, 0.6f32, 0.45f32, 0.8f32, 0.7f32, 1.0f32, 0.55f32]
+    let columns = [zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().flex_grow(1.0f32).height(72.0f32 * bars[i]).border_radius(3.0f32)
+        .background_color(if i == 5u64 { c } else { zrowui_fluidkit.mix(k.surface(), solid, 0.28f32) }), []) for i in 0u64..bars.len()]
+    let card = zrowui_ui.col<Msg>(sheet_style(k).padding(16.0f32).gap(16.0f32), [
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().justify_content(.SpaceBetween).align_items(.Center), [
+            zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(2.0f32), [
+                zrowui_fluidkit.text<Msg>(k, "Weekly signups", .Subtitle, k.theme.foreground),
+                zrowui_fluidkit.text<Msg>(k, "412 people joined on Saturday", .Caption, k.theme.muted_foreground),
+            ]),
+            zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().size(28.0f32, 28.0f32).border_radius(k.shape.item).background_color(c)
+                .align_items(.Center).justify_content(.Center), [zrowui_fluidkit.icon<Msg>(.Sparkles, 16.0f32, ink)]),
+        ]),
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(72.0f32).gap(6.0f32).align_items(.End), move columns),
+    ])
+    let lines: Vec<zrowui_ui.View<Msg>> = []
+    for f in [zrowui_fluidkit.ColorFormat.Hex, zrowui_fluidkit.ColorFormat.Rgb, zrowui_fluidkit.ColorFormat.Hsl, zrowui_fluidkit.ColorFormat.Oklch] {
+        lines.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(12.0f32).align_items(.Center), [
+            zrowui_fluidkit.text<Msg>(k, f.label(), .Caption, k.theme.muted_foreground).merge_style(zrowui_ui.Style.new().width(48.0f32)),
+            zrowui_ui.text<Msg>(zrowui_fluidkit.format_color(c, f), zrowui_fluidkit.text_style(k, .Caption, k.theme.foreground).mono().no_wrap()),
+        ]))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(16.0f32).flex_grow(1.0f32).flex_shrink(1.0f32).flex_basis(260.0f32).min_width(0.0f32),
+        [move card, zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(8.0f32), move lines)])
+}
+
+fn property(k: zrowui_fluidkit.Kit, label: str, move control: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(k.size.control).align_items(.Center).justify_content(.SpaceBetween).gap(16.0f32),
+        [zrowui_fluidkit.text<Msg>(k, label, .Body, k.theme.muted_foreground), move control])
+}
+
+fn layer_editor(k: zrowui_fluidkit.Kit, s: DatesState) -> zrowui_ui.View<Msg> {
+    let shade = s.shade.color()
+    let shape = zrowui_ui.Style.new().size(132.0f32, 88.0f32).border_radius(k.shape.container).background_color(s.fill.color())
+        .shadow(0.0f32, 12.0f32, 28.0f32, 0.0f32, shade)
+    if s.stroke_on { shape = shape.border(2.0f32, s.stroke.color()) }
+    let stroke = if s.stroke_on {
+        zrowui_fluidkit.color_picker_popover<Msg>(k, s.stroke, "", .Some(.Dates(.StrokeOn(false))), { move a => .Dates(.Stroke(move a)) })
+    } else {
+        zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new("Add stroke").with_variant(.Ghost).with_icon(.Plus), .Dates(.StrokeOn(true)))
+            .with_test_id("dates-stroke-add")
+    }
+    zrowui_ui.row<Msg>(sheet_style(k).flex_wrap(.Wrap), [
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().min_height(200.0f32).flex_grow(1.0f32).flex_basis(260.0f32).align_items(.Center).justify_content(.Center)
+            .background_color(k.theme.hover).border_radius(k.shape.container), [zrowui_ui.box_view<Msg>(shape, [])]),
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().padding(16.0f32).gap(8.0f32).flex_grow(1.0f32).flex_basis(260.0f32), [
+            zrowui_fluidkit.text<Msg>(k, "Card", .Subtitle, k.theme.foreground),
+            property(k, "Fill", zrowui_fluidkit.color_picker_popover<Msg>(k, s.fill, "", .None, { move a => .Dates(.Fill(move a)) })),
+            property(k, "Stroke", move stroke),
+            property(k, "Shadow", zrowui_fluidkit.color_picker_popover<Msg>(k, s.shade, "", .None, { move a => .Dates(.Shade(move a)) })),
+        ]),
+    ])
+}
+
+pub fn colors_page(k: zrowui_fluidkit.Kit, s: State) -> zrowui_ui.View<Msg> {
+    stack([
+        bare_section(k, "Accent color", "Drag in the square, or use the arrow keys. Hold Shift for larger steps.", beside_each_other(24.0f32, [
+            zrowui_fluidkit.color_picker<Msg>(k, s.dates.color, { move a => .Dates(.Color(move a)) }), accent_preview(k, s.dates.color),
+        ])),
+        bare_section(k, "In a field", "Each field opens the same picker. The cross takes the stroke away.", layer_editor(k, s.dates)),
+        bare_section(k, "Formats", "Every number can be typed or stepped with the arrow keys.", beside_each_other(24.0f32, [
+            zrowui_fluidkit.color_picker<Msg>(k, s.dates.hsl, { move a => .Dates(.Hsl(move a)) }),
+            zrowui_fluidkit.color_picker<Msg>(k, s.dates.oklch, { move a => .Dates(.Oklch(move a)) }),
+        ])),
+    ])
+}

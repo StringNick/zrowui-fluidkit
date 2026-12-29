@@ -1,0 +1,562 @@
+namespace zrowui_fluidkit
+
+pub struct ColorSwatch {
+    pub name: str
+    pub color: zrowui_core_tree.Color
+}
+
+pub fn default_swatches() -> Vec<ColorSwatch> {
+    [
+        ColorSwatch { name: "Ink", color: zrowui_ui.hex(0x171717u32) },
+        ColorSwatch { name: "Slate", color: zrowui_ui.hex(0x64748bu32) },
+        ColorSwatch { name: "Stone", color: zrowui_ui.hex(0x78716cu32) },
+        ColorSwatch { name: "Red", color: zrowui_ui.hex(0xef4444u32) },
+        ColorSwatch { name: "Orange", color: zrowui_ui.hex(0xf97316u32) },
+        ColorSwatch { name: "Amber", color: zrowui_ui.hex(0xf59e0bu32) },
+        ColorSwatch { name: "Emerald", color: zrowui_ui.hex(0x22c55eu32) },
+        ColorSwatch { name: "Teal", color: zrowui_ui.hex(0x14b8a6u32) },
+        ColorSwatch { name: "Sky", color: zrowui_ui.hex(0x0ea5e9u32) },
+        ColorSwatch { name: "Fluid Blue", color: zrowui_ui.hex(0x6b97ffu32) },
+        ColorSwatch { name: "Indigo", color: zrowui_ui.hex(0x6366f1u32) },
+        ColorSwatch { name: "Rose", color: zrowui_ui.hex(0xf43f5eu32) },
+    ]
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return .Some(b - 48u8) }
+    if b >= 65u8 && b <= 70u8 { return .Some(b - 55u8) }
+    if b >= 97u8 && b <= 102u8 { return .Some(b - 87u8) }
+    .None
+}
+
+fn hex_digit_byte(v: u8) -> u8 {
+    if v < 10u8 { 48u8 + v } else { 87u8 + v }
+}
+
+/// Parse #rgb, rgb, #rrggbb, or rrggbb (case-insensitive, surrounding whitespace ignored).
+pub fn parse_hex_color(raw: str) -> Option<zrowui_core_tree.Color> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return .None }
+    let start = if trimmed.byte(0u64) == 35u8 { 1u64 } else { 0u64 }
+    let count = trimmed.len() - start
+    if count == 3u64 {
+        let .Some(r) = hex_nibble(trimmed.byte(start)) else { return .None }
+        let .Some(g) = hex_nibble(trimmed.byte(start + 1u64)) else { return .None }
+        let .Some(b) = hex_nibble(trimmed.byte(start + 2u64)) else { return .None }
+        return .Some(zrowui_ui.rgb(r * 17u8, g * 17u8, b * 17u8))
+    }
+    if count == 6u64 {
+        let .Some(r1) = hex_nibble(trimmed.byte(start)) else { return .None }
+        let .Some(r2) = hex_nibble(trimmed.byte(start + 1u64)) else { return .None }
+        let .Some(g1) = hex_nibble(trimmed.byte(start + 2u64)) else { return .None }
+        let .Some(g2) = hex_nibble(trimmed.byte(start + 3u64)) else { return .None }
+        let .Some(b1) = hex_nibble(trimmed.byte(start + 4u64)) else { return .None }
+        let .Some(b2) = hex_nibble(trimmed.byte(start + 5u64)) else { return .None }
+        return .Some(zrowui_ui.rgb(r1 * 16u8 + r2, g1 * 16u8 + g2, b1 * 16u8 + b2))
+    }
+    .None
+}
+
+pub fn format_hex(c: zrowui_core_tree.Color) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(7u64)
+    bytes.push_byte(35u8)
+    let parts = [c.r, c.g, c.b]
+    for i in 0u64..3u64 {
+        let v = parts[i]
+        bytes.push_byte(hex_digit_byte(v / 16u8))
+        bytes.push_byte(hex_digit_byte(v % 16u8))
+    }
+    bytes.to_str() catch { _ => "#000000" }
+}
+
+pub fn format_rgb(c: zrowui_core_tree.Color) -> str {
+    "rgb(${c.r}, ${c.g}, ${c.b})"
+}
+
+/// High-contrast foreground ink for text and indicators overlaid on a color fill.
+pub fn color_on(c: zrowui_core_tree.Color) -> zrowui_core_tree.Color {
+    let luma = 0.299f32 * c.r.to_f32() + 0.587f32 * c.g.to_f32() + 0.114f32 * c.b.to_f32()
+    if luma >= 145.0f32 { zrowui_ui.hex(0x171717u32) } else { zrowui_ui.hex(0xffffffu32) }
+}
+
+fn same_rgb(a: zrowui_core_tree.Color, b: zrowui_core_tree.Color) -> bool {
+    a.r == b.r && a.g == b.g && a.b == b.b
+}
+
+/// A part of the picker that the pointer holds while it is pressed.
+@derive(Copy, Eq, Show)
+pub enum ColorPart { Area, Hue, Alpha }
+
+@derive(Copy, Eq, Show)
+pub enum ColorAction {
+    /// A pointer or key event on the square or on one of the two rails.
+    Part(ColorPart),
+    /// An arrow key in the numeric field at this place. The fourth one is the alpha.
+    Channel(u64),
+    ChannelInput(u64),
+    CommitChannel,
+    CancelChannel,
+    HexInput,
+    CommitHex,
+    Format(ColorFormat),
+    Formats(bool),
+    FocusFormat(ColorFormat),
+    Swatch(u64),
+    Swatches(FluidHoverMsg),
+    Reset,
+    Open,
+    Close,
+}
+
+pub struct ColorPicker {
+    pub id: str
+    /// The held hue: it outlives a trip through grey, white or black.
+    pub hue: f64
+    pub saturation: f64
+    pub value: f64
+    pub alpha: f64
+    pub format: ColorFormat
+    pub hex_text: str
+    pub hex_invalid: bool
+    pub swatches: Vec<ColorSwatch>
+    pub initial: zrowui_core_tree.Color
+    pub open: bool
+    /// The hue stated in OKLCH, until the colour is set some other way.
+    lch_hue: Option<f64>
+    menu: bool
+    menu_at: ColorFormat
+    draft: Option<ColorDraft>
+    held: Option<ColorPart>
+    ghost: Option<[f32; 2]>
+    over: FluidHover
+}
+
+struct ColorDraft {
+    index: u64
+    text: str
+}
+
+pub fn ColorPicker.new(id: str, red: u8, green: u8, blue: u8) -> ColorPicker {
+    let initial = zrowui_ui.rgb(red, green, blue)
+    let at = rgb_to_hsv(initial)
+    ColorPicker {
+        id: id.clone(), hue: at.h, saturation: at.s, value: at.v, alpha: 1.0f64,
+        format: .Hex, hex_text: format_hex(initial), hex_invalid: false,
+        swatches: default_swatches(), initial: initial, open: false,
+        lch_hue: .None, menu: false, menu_at: .Hex, draft: .None, held: .None, ghost: .None, over: FluidHover.new(),
+    }
+}
+
+pub fn ColorPicker.with_swatches(move p: ColorPicker, move swatches: Vec<ColorSwatch>) -> ColorPicker {
+    p.swatches = move swatches
+    p
+}
+
+pub fn ColorPicker.with_format(move p: ColorPicker, format: ColorFormat) -> ColorPicker {
+    p.format = format
+    p
+}
+
+pub fn ColorPicker.with_alpha(move p: ColorPicker, alpha: f64) -> ColorPicker {
+    p.alpha = unit(alpha)
+    p.initial = p.color()
+    p.sync_hex()
+    p
+}
+
+fn ColorPicker.hsv(p: ColorPicker) -> Hsv { Hsv { h: p.hue, s: p.saturation, v: p.value } }
+
+/// The same colour without its alpha.
+pub fn ColorPicker.solid(p: ColorPicker) -> zrowui_core_tree.Color { hsv_to_rgb(p.hsv()) }
+
+pub fn ColorPicker.color(p: ColorPicker) -> zrowui_core_tree.Color {
+    zrowui_ui.with_alpha(p.solid(), channel_byte(p.alpha))
+}
+
+pub fn ColorPicker.hex(p: ColorPicker) -> str { format_color(p.color(), .Hex) }
+
+/// The colour as text in the chosen format.
+pub fn ColorPicker.text(p: ColorPicker) -> str { format_color(p.color(), p.format) }
+
+fn ColorPicker.place(mut p: ColorPicker, at: Hsv) {
+    p.hue = at.h
+    p.saturation = unit(at.s)
+    p.value = unit(at.v)
+}
+
+fn ColorPicker.take(mut p: ColorPicker, c: zrowui_core_tree.Color) {
+    p.place(hsv_keeping_hue(c, p.hue))
+    p.alpha = alpha_share(c)
+    p.lch_hue = .None
+    p.draft = .None
+}
+
+pub fn ColorPicker.set_color(mut p: ColorPicker, c: zrowui_core_tree.Color) {
+    p.take(c)
+    p.sync_hex()
+}
+
+pub fn ColorPicker.sync_hex(mut p: ColorPicker) {
+    p.hex_text = p.hex()
+    p.hex_invalid = false
+}
+
+const ALPHA_FIELD: u64 = 3u64
+
+struct ColorField {
+    label: str
+    value: f64
+    max: f64
+    step: f64
+    leap: f64
+    decimals: u32
+    wrap: bool
+}
+
+fn color_field(label: str, value: f64, max: f64) -> ColorField {
+    ColorField { label: label.clone(), value: value, max: max, step: 1.0f64, leap: 10.0f64, decimals: 0u32, wrap: false }
+}
+
+fn hue_field(value: f64) -> ColorField {
+    let f = color_field("Hue", value, 360.0f64)
+    f.wrap = true
+    f
+}
+
+/// The numbers of the chosen format. Hex shares the red, green and blue ones.
+fn ColorPicker.field(p: ColorPicker, index: u64) -> ColorField {
+    if index >= ALPHA_FIELD { return color_field("Alpha", p.alpha * 100.0f64, 100.0f64) }
+    let c = p.solid()
+    match p.format {
+        .Hex | .Rgb => match index {
+            0u64 => color_field("Red", c.r.to_f64(), 255.0f64),
+            1u64 => color_field("Green", c.g.to_f64(), 255.0f64),
+            _ => color_field("Blue", c.b.to_f64(), 255.0f64),
+        },
+        .Hsl => {
+            let at = hsv_to_hsl(p.hsv())
+            match index {
+                0u64 => hue_field(at.h),
+                1u64 => color_field("Saturation", at.s * 100.0f64, 100.0f64),
+                _ => color_field("Lightness", at.l * 100.0f64, 100.0f64),
+            }
+        }
+        .Oklch => {
+            let at = rgb_to_oklch(c)
+            match index {
+                0u64 => color_field("Lightness", at.l * 100.0f64, 100.0f64),
+                1u64 => ColorField { label: "Chroma", value: at.c, max: 0.4f64, step: 0.01f64, leap: 0.1f64, decimals: 2u32, wrap: false },
+                _ => hue_field(p.lch_hue ?? (if at.c > 0.0f64 { at.h } else { p.hue })),
+            }
+        }
+    }
+}
+
+fn ColorField.shown(f: ColorField) -> str { format_scaled(round_to_i64(f.value * pow10_i64(f.decimals).to_f64()), f.decimals, false) }
+
+fn ColorPicker.set_field(mut p: ColorPicker, index: u64, raw: f64) {
+    let f = p.field(index)
+    let n = if f.wrap { if raw == 360.0f64 { raw } else { wrap_hue(raw) } } else { std.f64.clamp(raw, 0.0f64, f.max) }
+    if index >= ALPHA_FIELD {
+        p.alpha = unit(n / 100.0f64)
+        p.sync_hex()
+        return
+    }
+    let c = p.solid()
+    match p.format {
+        .Hex | .Rgb => {
+            let b = channel_byte(n / 255.0f64)
+            match index { 0u64 => c.r = b, 1u64 => c.g = b, _ => c.b = b }
+            p.lch_hue = .None
+            p.place(hsv_keeping_hue(c, p.hue))
+        }
+        .Hsl => {
+            let at = hsv_to_hsl(p.hsv())
+            match index { 0u64 => at.h = n, 1u64 => at.s = n / 100.0f64, _ => at.l = n / 100.0f64 }
+            if index == 0u64 { p.lch_hue = .None }
+            p.place(hsl_to_hsv(at))
+        }
+        .Oklch => {
+            let at = rgb_to_oklch(c)
+            at.h = p.field(2u64).value
+            match index { 0u64 => at.l = n / 100.0f64, 1u64 => at.c = n, _ => at.h = n }
+            p.lch_hue = .Some(at.h)
+            p.place(hsv_keeping_hue(oklch_to_rgb(at), p.hue))
+        }
+    }
+    p.sync_hex()
+}
+
+/// The arrow of a key event: which way, and whether Shift makes it a leap.
+fn color_arrow(ev: zrowui_ui.UiEvent) -> Option<(f64, f64, bool)> {
+    let leap = ev.shift || ev.key.starts_with("Shift+")
+    let at = if ev.key.starts_with("Shift+") { 6u64 } else { 0u64 }
+    match ev.key[at..ev.key.len()] {
+        "ArrowRight" => .Some((1.0f64, 0.0f64, leap)),
+        "ArrowLeft" => .Some((-1.0f64, 0.0f64, leap)),
+        "ArrowUp" => .Some((0.0f64, 1.0f64, leap)),
+        "ArrowDown" => .Some((0.0f64, -1.0f64, leap)),
+        _ => .None,
+    }
+}
+
+fn ColorPicker.part_event(mut p: ColorPicker, part: ColorPart, ev: zrowui_ui.UiEvent) {
+    if ev.kind is .PointerUp { p.held = .None; return }
+    if ev.kind is .HoverEnd { p.ghost = .None; return }
+    if ev.kind is .KeyDown {
+        let .Some((dx, dy, leap)) = color_arrow(ev) else {
+            if part == .Area { return }
+            let ends = if part == .Hue { 360.0f64 } else { 1.0f64 }
+            let to = match ev.key { "Home" => 0.0f64, "End" => ends, _ => return }
+            if part == .Hue { p.hue = to; p.lch_hue = .None } else { p.alpha = to }
+            p.sync_hex()
+            return
+        }
+        let share = if leap { 0.1f64 } else { 0.01f64 }
+        match part {
+            .Area => p.place(Hsv { h: p.hue, s: p.saturation + dx * share, v: p.value + dy * share }),
+            .Hue => p.hue = std.f64.clamp(p.hue + (dx + dy) * share * 100.0f64, 0.0f64, 360.0f64),
+            .Alpha => p.alpha = unit(p.alpha + (dx + dy) * share),
+        }
+    } else {
+        if ev.box_w <= 0.0f32 || ev.box_h <= 0.0f32 { return }
+        let inset = if part == .Area { 0.0f32 } else { ev.box_h * RAIL_INSET }
+        let x = std.f32.clamp((ev.local_x - inset) / std.f32.max(1.0f32, ev.box_w - inset * 2.0f32), 0.0f32, 1.0f32)
+        let y = std.f32.clamp(ev.local_y / ev.box_h, 0.0f32, 1.0f32)
+        if ev.kind is .PointerDown { p.held = .Some(part) }
+        p.ghost = if part == .Area && p.held.is_none() { .Some([x, y]) } else { .None }
+        if p.held != .Some(part) { return }
+        match part {
+            .Area => p.place(Hsv { h: p.hue, s: x.to_f64(), v: 1.0f64 - y.to_f64() }),
+            .Hue => p.hue = std.f64.round(x.to_f64() * 360.0f64),
+            .Alpha => p.alpha = std.f64.round(x.to_f64() * 100.0f64) / 100.0f64,
+        }
+    }
+    if part != .Alpha { p.lch_hue = .None }
+    p.draft = .None
+    p.sync_hex()
+}
+
+fn ColorPicker.commit_draft(mut p: ColorPicker) {
+    let .Some(d) = p.draft.clone() else { return }
+    p.draft = .None
+    let s = d.text.trim()
+    let len = if s.ends_with("%") { s.len() - 1u64 } else { s.len() }
+    let n = std.num.parse_f64(s[0u64..len]) catch { _ => return }
+    if std.f64.is_finite(n) { p.set_field(d.index, n) }
+}
+
+pub fn ColorPicker.update(mut p: ColorPicker, action: ColorAction, ev: zrowui_ui.UiEvent) {
+    match action {
+        .Part(part) => p.part_event(part, ev),
+        .Channel(i) => {
+            if i > ALPHA_FIELD || !(ev.kind is .KeyDown) { return }
+            let .Some((dx, dy, leap)) = color_arrow(ev) else { return }
+            p.commit_draft()
+            let f = p.field(i)
+            // Step from the number the field shows, so one press moves it by exactly one step.
+            let scale = pow10_i64(f.decimals).to_f64()
+            p.set_field(i, std.f64.round(f.value * scale) / scale + (dx + dy) * (if leap { f.leap } else { f.step }))
+        }
+        .ChannelInput(i) => p.draft = .Some(ColorDraft { index: i, text: ev.value.clone() }),
+        .CommitChannel => p.commit_draft(),
+        .CancelChannel => p.draft = .None,
+        .HexInput => {
+            p.hex_text = ev.value.clone()
+            if hex_with_alpha(p.hex_text) is .Some(c) {
+                p.take(c)
+                p.hex_invalid = false
+            } else {
+                p.hex_invalid = true
+            }
+        }
+        .CommitHex => p.sync_hex(),
+        .Format(format) => {
+            p.format = format
+            p.menu = false
+            p.draft = .None
+            p.sync_hex()
+        }
+        .Formats(on) => { p.menu = on; p.menu_at = p.format }
+        .FocusFormat(format) => p.menu_at = format,
+        .Swatch(i) => if i < p.swatches.len() { p.set_color(p.swatches[i].color) },
+        .Swatches(m) => if p.over.update(m, ev) is .Some(i) {
+            if i.to_u64() < p.swatches.len() { p.set_color(p.swatches[i.to_u64()].color) }
+        },
+        .Reset => p.set_color(p.initial),
+        .Open => { p.open = true; p.menu = false }
+        .Close => {
+            p.commit_draft()
+            p.sync_hex()
+            p.open = false
+            p.menu = false
+            p.held = .None
+            p.ghost = .None
+            p.over = FluidHover.new()
+        }
+    }
+}
+
+test "hex parsing accepts shorthand, full, whitespace, and rejects invalid inputs" {
+    assert parse_hex_color("#6b97ff") == .Some(zrowui_ui.rgb(107u8, 151u8, 255u8))
+    assert parse_hex_color("  6B97FF  ") == .Some(zrowui_ui.rgb(107u8, 151u8, 255u8))
+    assert parse_hex_color("#f0a") == .Some(zrowui_ui.rgb(255u8, 0u8, 170u8))
+    assert parse_hex_color("#000") == .Some(zrowui_ui.rgb(0u8, 0u8, 0u8))
+    assert parse_hex_color("#FFF") == .Some(zrowui_ui.rgb(255u8, 255u8, 255u8))
+    assert parse_hex_color("abc") == .Some(zrowui_ui.rgb(170u8, 187u8, 204u8))
+    assert parse_hex_color("") == .None
+    assert parse_hex_color("   ") == .None
+    assert parse_hex_color("#") == .None
+    assert parse_hex_color("#12") == .None
+    assert parse_hex_color("#1234") == .None
+    assert parse_hex_color("#12345") == .None
+    assert parse_hex_color("#1234567") == .None
+    assert parse_hex_color("#12345678") == .None
+    assert parse_hex_color("#gggggg") == .None
+    assert parse_hex_color("##ffffff") == .None
+}
+
+test "hex format roundtrips and contrast ink flips on light colors" {
+    let c = zrowui_ui.rgb(107u8, 151u8, 255u8)
+    assert format_hex(c) == "#6b97ff"
+    assert format_rgb(c) == "rgb(107, 151, 255)"
+    assert parse_hex_color(format_hex(c)) == .Some(c)
+    assert format_hex(zrowui_ui.rgb(0u8, 5u8, 255u8)) == "#0005ff"
+    assert color_on(zrowui_ui.rgb(255u8, 255u8, 255u8)) == zrowui_ui.hex(0x171717u32)
+    assert color_on(zrowui_ui.rgb(0u8, 0u8, 0u8)) == zrowui_ui.hex(0xffffffu32)
+    assert color_on(zrowui_ui.rgb(245u8, 158u8, 11u8)) == zrowui_ui.hex(0x171717u32)
+    assert color_on(zrowui_ui.rgb(23u8, 23u8, 23u8)) == zrowui_ui.hex(0xffffffu32)
+}
+
+test "color picker update handles hex edits, invalid input, swatches, channels, and reset" {
+    let p = ColorPicker.new("tint", 107u8, 151u8, 255u8)
+    assert p.hex() == "#6b97ff"
+    assert p.swatches.len() == 12u64
+
+    let ev = zrowui_ui.UiEvent.empty()
+    ev.value = "#f59e0b"
+    p.update(.HexInput, ev)
+    assert !p.hex_invalid
+    assert p.color() == zrowui_ui.rgb(245u8, 158u8, 11u8)
+
+    ev.value = "#f0a"
+    p.update(.HexInput, ev)
+    assert !p.hex_invalid
+    assert p.hex_text == "#f0a"
+    assert p.color() == zrowui_ui.rgb(255u8, 0u8, 170u8)
+
+    ev.value = "#zzzzzz"
+    p.update(.HexInput, ev)
+    assert p.hex_invalid
+    assert p.hex_text == "#zzzzzz"
+    assert p.color() == zrowui_ui.rgb(255u8, 0u8, 170u8)
+
+    let noop = zrowui_ui.UiEvent.of(.PointerUp)
+    p.update(.Channel(0u64), noop)
+    assert p.hex_invalid
+    assert p.hex_text == "#zzzzzz"
+
+    let step = zrowui_ui.UiEvent.of(.KeyDown)
+    step.key = "ArrowRight"
+    p.update(.Channel(1u64), step)
+    assert !p.hex_invalid
+    assert p.color() == zrowui_ui.rgb(255u8, 1u8, 170u8)
+    assert p.hex_text == "#ff01aa"
+
+    p.update(.Swatch(0u64), ev)
+    assert !p.hex_invalid
+    assert p.color() == zrowui_ui.hex(0x171717u32)
+    assert p.hex_text == "#171717"
+
+    p.update(.Reset, ev)
+    assert p.color() == zrowui_ui.rgb(107u8, 151u8, 255u8)
+    assert p.hex_text == "#6b97ff"
+    assert !p.hex_invalid
+
+    p.update(.Swatch(99u64), ev)
+    assert p.color() == zrowui_ui.rgb(107u8, 151u8, 255u8)
+}
+
+fn color_key(key: str, shift: bool) -> zrowui_ui.UiEvent {
+    let ev = zrowui_ui.UiEvent.of(.KeyDown)
+    ev.key = key.clone()
+    ev.shift = shift
+    ev
+}
+
+fn color_point(kind: zrowui_ui.On, x: f32, y: f32) -> zrowui_ui.UiEvent {
+    let ev = zrowui_ui.UiEvent.of(kind)
+    ev.local_x = x
+    ev.local_y = y
+    ev.box_w = 200.0f32
+    ev.box_h = 100.0f32
+    ev
+}
+
+test "the hue outlives grey, white and black in every format" {
+    let p = ColorPicker.new("tint", 0u8, 0u8, 255u8)
+    p.update(.Part(.Area), color_point(.PointerDown, 0.0f32, 0.0f32))
+    assert p.color() == zrowui_ui.rgb(255u8, 255u8, 255u8) && p.hue == 240.0f64
+    p.update(.Part(.Area), color_point(.PointerMove, 200.0f32, 100.0f32))
+    assert p.color() == zrowui_ui.rgb(0u8, 0u8, 0u8) && p.hue == 240.0f64
+    p.update(.Part(.Area), color_point(.PointerMove, 200.0f32, 0.0f32))
+    assert p.color() == zrowui_ui.rgb(0u8, 0u8, 255u8)
+    p.update(.Part(.Area), color_point(.PointerUp, 0.0f32, 0.0f32))
+    p.update(.Part(.Area), color_point(.PointerMove, 0.0f32, 0.0f32))
+    assert p.color() == zrowui_ui.rgb(0u8, 0u8, 255u8)
+
+    let ev = zrowui_ui.UiEvent.empty()
+    ev.value = "808080"
+    p.update(.HexInput, ev)
+    assert p.hue == 240.0f64
+    for format in [ColorFormat.Hsl, ColorFormat.Oklch] {
+        p.set_color(zrowui_ui.rgb(0u8, 0u8, 255u8))
+        p.update(.Format(format), ev)
+        let (i, back) = if format == .Hsl { (1u64, 100.0f64) } else { (1u64, 0.3f64) }
+        let was = p.field(if format == .Hsl { 0u64 } else { 2u64 }).value
+        p.set_field(i, 0.0f64)
+        let c = p.color()
+        assert c.r == c.g && c.g == c.b
+        p.set_field(i, back)
+        let now = p.field(if format == .Hsl { 0u64 } else { 2u64 }).value
+        assert std.f64.abs(now - was) < 0.001f64
+        assert p.color().b > p.color().r
+    }
+}
+
+test "arrows move the square by one percent and Shift by ten" {
+    let p = ColorPicker.new("tint", 128u8, 64u8, 64u8)
+    p.place(Hsv { h: 0.0f64, s: 0.5f64, v: 0.5f64 })
+    p.update(.Part(.Area), color_key("ArrowRight", false))
+    p.update(.Part(.Area), color_key("ArrowUp", true))
+    assert std.f64.abs(p.saturation - 0.51f64) < 0.000001f64 && std.f64.abs(p.value - 0.6f64) < 0.000001f64
+    for _ in 0u64..12u64 { p.update(.Part(.Area), color_key("ArrowDown", true)) }
+    assert p.value == 0.0f64
+    p.update(.Part(.Hue), color_key("End", false))
+    assert p.hue == 360.0f64
+    p.update(.Part(.Alpha), color_key("ArrowLeft", true))
+    assert p.color().a == 230u8
+}
+
+test "number fields commit, clamp, wrap the hue and cancel" {
+    let p = ColorPicker.new("tint", 255u8, 0u8, 0u8).with_format(.Hsl)
+    let ev = zrowui_ui.UiEvent.empty()
+    p.update(.Channel(0u64), color_key("ArrowDown", false))
+    assert p.field(0u64).shown() == "359"
+    ev.value = "140"
+    p.update(.ChannelInput(1u64), ev)
+    p.update(.CancelChannel, ev)
+    assert p.field(1u64).shown() == "100"
+    ev.value = "35%"
+    p.update(.ChannelInput(2u64), ev)
+    assert p.field(2u64).shown() == "50"
+    p.update(.CommitChannel, ev)
+    assert p.field(2u64).shown() == "35"
+    ev.value = "400"
+    p.update(.ChannelInput(ALPHA_FIELD), ev)
+    p.update(.CommitChannel, ev)
+    assert p.alpha == 1.0f64
+    ev.value = "#33669980"
+    p.update(.HexInput, ev)
+    assert !p.hex_invalid && p.color() == zrowui_ui.rgba(0x33u8, 0x66u8, 0x99u8, 0x80u8)
+}

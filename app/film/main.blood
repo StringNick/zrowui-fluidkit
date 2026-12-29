@@ -1,0 +1,184 @@
+// Plays the gallery by a script, without a window. The moving pictures of README.md come from here, see tools/readme_media.sh.
+//     film --take hover --fps 30 --scale 2            raw RGBA on stdout, one frame after another
+//     film --take hover --size                        width and height of a frame at scale 1
+//     film --take hover --still 120 --out frame.png   one frame, to look at
+namespace fluid_film
+
+/// What stands after an option, "" when it is not given.
+fn word(args: [str], name: str) -> str {
+    for i in 0u64..args.len() { if args[i] == name && i + 1u64 < args.len() { return args[i + 1u64].clone() } }
+    ""
+}
+
+const ARROW: [[f32; 2]; 7] = [[1.5f32, 1.5f32], [1.5f32, 18.0f32], [5.6f32, 14.2f32], [8.3f32, 20.4f32], [11.2f32, 19.1f32], [8.5f32, 13.1f32], [14.0f32, 13.1f32]]
+const ARROW_W: u32 = 16u32
+const ARROW_H: u32 = 23u32
+/// Pixels of the picture for a point.
+const ARROW_FINE: u32 = 6u32
+
+/// How far a place is from the edge of the arrow, below zero inside of it.
+fn arrow_distance(x: f32, y: f32) -> f32 {
+    let best = 1000.0f32
+    let inside = false
+    for i in 0u64..ARROW.len() {
+        let a = ARROW[i]
+        let b = ARROW[(i + 1u64) % ARROW.len()]
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1])
+        let t = std.f32.clamp(((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy), 0.0f32, 1.0f32)
+        let (ex, ey) = (x - a[0] - dx * t, y - a[1] - dy * t)
+        best = std.f32.min(best, std.f32.sqrt(ex * ex + ey * ey))
+        if (a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0] { inside = !inside }
+    }
+    if inside { -best } else { best }
+}
+
+/// A black arrow with a white edge, so that it is seen on both themes.
+fn arrow_picture() -> Vec<u8> {
+    let out: Vec<u8> = []
+    let k = ARROW_FINE.to_f32()
+    for y in 0u32..(ARROW_H * ARROW_FINE) {
+        for x in 0u32..(ARROW_W * ARROW_FINE) {
+            let d = arrow_distance((x.to_f32() + 0.5f32) / k, (y.to_f32() + 0.5f32) / k) * k
+            let edge = std.f32.clamp(1.2f32 * k - d + 0.5f32, 0.0f32, 1.0f32)
+            // Pictures are premultiplied.
+            let white = (255.0f32 * edge * std.f32.clamp(d + 0.5f32, 0.0f32, 1.0f32)).to_u8()
+            for _ in 0u32..3u32 { out.push(white) }
+            out.push((edge * 255.0f32).to_u8())
+        }
+    }
+    out
+}
+
+/// Air above the page.
+const TOP: f32 = 32.0f32
+
+struct Camera {
+    x: f32
+    y: f32
+    /// How far down the page is moved.
+    top: f32
+}
+
+fn picture(mut st: fluid_gallery.State, cam: Camera, take: Take, arrow: u64) -> zrowui_ui.View<fluid_gallery.Msg> {
+    let k = st.kit()
+    // Every frame is built whole: a film has the time.
+    st.page_parts.begin(true)
+    zrowui_ui.col<fluid_gallery.Msg>(zrowui_ui.Style.new().size(take.size[0], take.size[1]).overflow(.Hidden).background_color(k.surface()).color(k.theme.foreground), [
+        zrowui_ui.col<fluid_gallery.Msg>(zrowui_ui.Style.new().position(.Absolute).left(take.margin).right(take.margin).top(-cam.top), [fluid_gallery.page_body(st.page, k, mut st)])
+            .with_key("page-${st.page}").with_enter(zrowui_engine.EnterMotion.fade()),
+        zrowui_ui.image_view<fluid_gallery.Msg>(arrow, zrowui_ui.Style.new().position(.Absolute).left(cam.x - 1.5f32).top(cam.y - 1.5f32)
+            .size(ARROW_W.to_f32(), ARROW_H.to_f32()).pointer_events(.None)).with_key("arrow").on_top(),
+    ])
+}
+
+pub fn main() -> u8 {
+    provide { zrowui_ui.Headless, std.sys.Host } {
+        let args = std.os.args()
+        let name = word(args.view_of(), "--take")
+        let .Some(take) = take_of(name) else {
+            std.sys.Stdio.eprintln("film: no take '$name'")
+            return 2u8
+        }
+        if args.contains("--size") {
+            let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${take.size[0].to_u32()}x${take.size[1].to_u32()}\n").view_of())
+            return 0u8
+        }
+        let fps = std.num.parse_u64(word(args.view_of(), "--fps")) ?? 60u64
+        let scale = (std.num.parse_u64(word(args.view_of(), "--scale")) ?? 1u64).to_f32()
+        let still = std.num.parse_u64(word(args.view_of(), "--still")) ?? 0u64
+        let c = zrowui_ui.AppConfig.default_with("film", (take.size[0] * scale).to_u32(), (take.size[1] * scale).to_u32()).with_ui_font_in("Inter", ["fonts/inter"])
+        c.scale = scale
+        let sess = zrowui_ui.AppSession.new<fluid_gallery.Msg>(c) catch { _ => { std.sys.Stdio.eprintln("film: no session"); return 3u8 } }
+        defer sess.close()
+        let arrow = sess.upload_image_rgba(ARROW_W * ARROW_FINE, ARROW_H * ARROW_FINE, arrow_picture().view_of())
+        let st = fluid_gallery.State.new()
+        st.dark = take.dark
+        let cam = Camera { x: take.size[0] * 0.8f32, y: take.size[1] * 0.85f32, top: -TOP }
+        let frame = 0u64
+        for i in 0u64..take.steps.len() {
+            let sixtieths: u32 = match take.steps[i] {
+                .Go { over, .. } => over
+                .Look { over, .. } => over
+                .Rest(n) => n
+                .Type(words) => words.len().to_u32() * 4u32
+                _ => 0u32
+            }
+            match take.steps[i] {
+                .Press => touch(mut sess, mut st, cam, .PointerDown, frame, fps)
+                .Release => touch(mut sess, mut st, cam, .PointerUp, frame, fps)
+                .Show { page } => { st.page = page; cam.top = -TOP }
+                .Key(name) => tap(mut sess, mut st, name, frame, fps)
+                .Dark(on) => st.dark = on
+                .Compact(on) => st.compact = on
+                .Shape(s) => st.shape = s
+                _ => ()
+            }
+            let (x0, y0, top0) = (cam.x, cam.y, cam.top)
+            let (to, down): ([f32; 2], f32) = match take.steps[i] {
+                .Go { id, fx, fy, .. } => {
+                    let .Some(b) = sess.box_of_test_id(id) else { std.sys.Stdio.eprintln("film: nothing is called $id at frame $frame"); return 4u8 }
+                    ([b[0] + b[2] * fx, b[1] + b[3] * fy], top0)
+                }
+                .Look { id, under, .. } => {
+                    let .Some(b) = sess.box_of_test_id(id) else { std.sys.Stdio.eprintln("film: nothing is called $id at frame $frame"); return 4u8 }
+                    ([x0, y0], top0 + b[1] - under)
+                }
+                _ => ([x0, y0], top0)
+            }
+            let typed = 0u64
+            let frames = sixtieths.to_u64() * fps / 60u64
+            for f in 0u64..frames {
+                let t = (f + 1u64).to_f32() / frames.to_f32()
+                let e = t * t * (3.0f32 - 2.0f32 * t)
+                cam.top = top0 + (down - top0) * e
+                if take.steps[i] is .Go { .. } {
+                    cam.x = x0 + (to[0] - x0) * e
+                    cam.y = y0 + (to[1] - y0) * e
+                    touch(mut sess, mut st, cam, .PointerMove, frame, fps)
+                }
+                if take.steps[i] is .Type(words) {
+                    let upto = words.len() * (f + 1u64) / frames
+                    if upto > typed {
+                        sess.feed(zrowui_engine.HostInput.text_insert(words[typed..upto].clone(), true, frame * 1_000_000_000u64 / fps))
+                        drain(mut sess, mut st)
+                        typed = upto
+                    }
+                }
+                sess.set_time_ms(frame * 1_000u64 / fps)
+                let _ = fluid_gallery.gallery_tick(mut st, frame * 1_000u64 / fps)
+                sess.mount(picture(mut st, cam, take, arrow))
+                let _ = sess.step_frame() catch { err => { std.sys.Stdio.eprintln("film: $err at frame $frame ${sess.shader_error()}"); return 5u8 } }
+                drain(mut sess, mut st)
+                if still > 0u64 {
+                    if frame == still {
+                        sess.save_png(word(args.view_of(), "--out")) catch { _ => { return 5u8 } }
+                        return 0u8
+                    }
+                } else {
+                    let _ = std.sys.Stdio.write_out(sess.last_rgba.view_of()) catch { _ => { return 5u8 } }
+                }
+                frame += 1u64
+            }
+        }
+        0u8
+    }
+}
+
+fn drain(mut sess: zrowui_ui.AppSession<fluid_gallery.Msg>, mut st: fluid_gallery.State) {
+    while sess.next_delivery() is .Some(d) { if fluid_gallery.update(mut st, move d.msg, move d.event) { sess.mark_handled() } }
+    if fluid_gallery.take_copy(mut st).is_some() { fluid_gallery.copy_done(mut st, true) }
+}
+
+fn tap(mut sess: zrowui_ui.AppSession<fluid_gallery.Msg>, mut st: fluid_gallery.State, name: str, frame: u64, fps: u64) needs { zrowui_ui.Headless } {
+    for kind in [zrowui_engine.HostInputKind.KeyDown, zrowui_engine.HostInputKind.KeyUp] {
+        sess.feed(zrowui_engine.HostInput.key_press(kind, name, 0u32, 0u32, frame * 1_000_000_000u64 / fps))
+        drain(mut sess, mut st)
+    }
+}
+
+fn touch(mut sess: zrowui_ui.AppSession<fluid_gallery.Msg>, mut st: fluid_gallery.State, cam: Camera, kind: zrowui_engine.HostInputKind, frame: u64, fps: u64) needs { zrowui_ui.Headless } {
+    let ev = zrowui_engine.HostInput.pointer(kind, cam.x, cam.y, 0u32, 0u32, frame * 1_000_000_000u64 / fps)
+    ev.click_count = 1u32
+    sess.feed(ev)
+    drain(mut sess, mut st)
+}

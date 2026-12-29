@@ -1,0 +1,163 @@
+namespace fluid_film
+
+// What the pointer does in each film of the README. Names are test ids of the gallery, times are frames of a film of 60 a second.
+
+enum Step {
+    /// To a part of the node: 0.5, 0.5 is its middle.
+    Go { id: str, fx: f32, fy: f32, over: u32 },
+    /// Moves the page until the node stands `under` points below the top.
+    Look { id: str, under: f32, over: u32 },
+    Press,
+    Release,
+    Rest(u32),
+    /// Into the field that has the keyboard, a letter every four frames.
+    Type(str),
+    /// A key, pressed and let go.
+    Key(str),
+    /// Another page of the gallery.
+    Show { page: fluid_gallery.Page },
+    Dark(bool),
+    Compact(bool),
+    Shape(zrowui_fluidkit.ShapeVariant),
+}
+
+struct Take {
+    /// Width by height of the picture in points.
+    size: [f32; 2]
+    /// Space left and right of the page.
+    margin: f32
+    dark: bool
+    steps: Vec<Step>
+}
+
+fn go(id: str, over: u32) -> Step { .Go { id: id.clone(), fx: 0.5f32, fy: 0.5f32, over: over } }
+
+/// Go there, press, and wait for what comes of it.
+fn click(mut v: Vec<Step>, id: str, over: u32, wait: u32) {
+    v.push(go(id, over))
+    v.push(.Press)
+    v.push(.Rest(5u32))
+    v.push(.Release)
+    v.push(.Rest(wait))
+}
+
+/// Take hold of a slider or a square at one part of its width and height, and let go at another.
+fn drag(mut v: Vec<Step>, id: str, from: [f32; 2], to: [f32; 2], over: u32, wait: u32) {
+    v.push(.Go { id: id.clone(), fx: from[0], fy: from[1], over: 30u32 })
+    v.push(.Press)
+    v.push(.Go { id: id.clone(), fx: to[0], fy: to[1], over: over })
+    v.push(.Rest(8u32))
+    v.push(.Release)
+    v.push(.Rest(wait))
+}
+
+fn small(dark: bool, move steps: Vec<Step>) -> Take { Take { size: [800.0f32, 600.0f32], margin: 40.0f32, dark: dark, steps: move steps } }
+
+fn take_of(name: str) -> Option<Take> {
+    let v: Vec<Step> = []
+    match name {
+        "banner" => {
+            v.push(.Show { page: .Overview })
+            v.push(.Rest(16u32))
+            v.push(go("overview-file-0", 24u32))
+            v.push(go("overview-file-4", 56u32))
+            click(mut v, "overview-file-3", 14u32, 26u32)
+            click(mut v, "overview-day-day-17", 40u32, 24u32)
+            click(mut v, "overview-publish", 34u32, 34u32)
+            click(mut v, "overview-alert-2", 34u32, 24u32)
+            drag(mut v, "overview-volume", [0.65f32, 0.7f32], [0.3f32, 0.7f32], 44u32, 16u32)
+            v.push(.Dark(true))
+            v.push(.Rest(24u32))
+            click(mut v, "overview-quality-2", 26u32, 24u32)
+            click(mut v, "overview-digest-2", 34u32, 40u32)
+            .Some(Take { size: [1120.0f32, 640.0f32], margin: 40.0f32, dark: false, steps: move v })
+        }
+        "hover" => {
+            v.push(.Show { page: .Hover })
+            v.push(.Rest(20u32))
+            v.push(go("motion-folder-0", 26u32))
+            v.push(go("motion-folder-4", 70u32))
+            click(mut v, "motion-folder-2", 40u32, 40u32)
+            .Some(small(false, move v))
+        }
+        "controls" => {
+            v.push(.Show { page: .Choices })
+            v.push(.Rest(14u32))
+            click(mut v, "choices-channel-0", 26u32, 16u32)
+            click(mut v, "choices-channel-2", 20u32, 20u32)
+            click(mut v, "choices-sound", 30u32, 22u32)
+            click(mut v, "choices-cadence-2", 30u32, 26u32)
+            v.push(.Show { page: .Sliders })
+            v.push(.Rest(16u32))
+            drag(mut v, "choices-volume", [0.4f32, 0.6f32], [0.8f32, 0.6f32], 44u32, 14u32)
+            drag(mut v, "choices-hours", [0.4f32, 0.6f32], [0.2f32, 0.6f32], 40u32, 24u32)
+            .Some(small(false, move v))
+        }
+        "menus" => {
+            v.push(.Show { page: .Menus })
+            v.push(.Rest(14u32))
+            click(mut v, "layers-actions", 26u32, 24u32)
+            v.push(go("layers-actions-item-move", 34u32))
+            v.push(.Rest(28u32))
+            v.push(go("layers-move-item-Published", 40u32))
+            v.push(.Rest(12u32))
+            v.push(.Press)
+            v.push(.Release)
+            v.push(.Rest(34u32))
+            v.push(.Show { page: .Dialogs })
+            v.push(.Rest(12u32))
+            click(mut v, "layers-archive", 26u32, 50u32)
+            click(mut v, "layers-cancel", 30u32, 34u32)
+            .Some(small(true, move v))
+        }
+        "data" => {
+            v.push(.Show { page: .Calendar })
+            v.push(.Rest(12u32))
+            v.push(.Look { id: "dates-stay-next", under: 130.0f32, over: 36u32 })
+            click(mut v, "dates-stay-second-day-14", 26u32, 10u32)
+            click(mut v, "dates-stay-second-day-20", 46u32, 30u32)
+            v.push(.Show { page: .Colors })
+            v.push(.Rest(10u32))
+            drag(mut v, "dates-color-area", [0.55f32, 0.1f32], [0.85f32, 0.4f32], 44u32, 10u32)
+            drag(mut v, "dates-color-hue", [0.6f32, 0.5f32], [0.92f32, 0.5f32], 44u32, 22u32)
+            v.push(.Show { page: .Data })
+            v.push(.Rest(10u32))
+            click(mut v, "tables-tasks-check-sound", 26u32, 10u32)
+            click(mut v, "tables-tasks-check-badges", 14u32, 20u32)
+            v.push(go("tables-tasks-row-crates", 40u32))
+            v.push(.Rest(24u32))
+            .Some(small(false, move v))
+        }
+        "chat" => {
+            v.push(.Show { page: .Chat })
+            v.push(.Rest(10u32))
+            v.push(.Look { id: "chat-pane", under: 14.0f32, over: 5u32 })
+            v.push(.Rest(8u32))
+            click(mut v, "chat-composer-editor", 26u32, 8u32)
+            v.push(.Type("Is the pier open at six?"))
+            v.push(.Rest(10u32))
+            v.push(.Key("Enter"))
+            v.push(.Rest(170u32))
+            .Some(small(false, move v))
+        }
+        "themes" => {
+            v.push(.Show { page: .Actions })
+            v.push(.Rest(44u32))
+            v.push(.Dark(true))
+            v.push(.Rest(50u32))
+            v.push(.Shape(.Pill))
+            v.push(.Rest(50u32))
+            v.push(.Compact(true))
+            v.push(.Rest(50u32))
+            v.push(.Shape(.Sharp))
+            v.push(.Rest(50u32))
+            v.push(.Dark(false))
+            v.push(.Rest(50u32))
+            v.push(.Shape(.Rounded))
+            v.push(.Compact(false))
+            v.push(.Rest(30u32))
+            .Some(small(false, move v))
+        }
+        _ => .None
+    }
+}

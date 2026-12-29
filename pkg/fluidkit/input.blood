@@ -1,0 +1,158 @@
+namespace zrowui_fluidkit
+
+/// The editor's id is both its stable key and its test id. Echo UiEvent.value on change.
+pub struct InputProps {
+    pub id: str
+    pub value: str
+    pub label: str
+    pub placeholder: str
+    pub disabled: bool
+    pub read_only: bool
+    pub invalid: bool
+    pub secure: bool
+    pub auto_focus: bool
+}
+
+pub fn InputProps.new(id: str, value: str, label: str) -> InputProps {
+    InputProps { id: id.clone(), value: value.clone(), label: label.clone(), placeholder: "",
+        disabled: false, read_only: false, invalid: false, secure: false, auto_focus: false }
+}
+
+pub fn InputProps.with_placeholder(move p: InputProps, hint: str) -> InputProps { p.placeholder = hint.clone(); p }
+pub fn InputProps.with_disabled(move p: InputProps, on: bool) -> InputProps { p.disabled = on; p }
+pub fn InputProps.with_read_only(move p: InputProps, on: bool) -> InputProps { p.read_only = on; p }
+pub fn InputProps.with_invalid(move p: InputProps, on: bool) -> InputProps { p.invalid = on; p }
+pub fn InputProps.with_password(move p: InputProps, on: bool) -> InputProps { p.secure = on; p }
+pub fn InputProps.with_auto_focus(move p: InputProps, on: bool) -> InputProps { p.auto_focus = on; p }
+
+/// The red of words and small glyphs on the surface of `k`: as dark as it has to be to be read. Edges and fills take `theme.destructive`.
+pub fn invalid_ink(k: Kit) -> zrowui_core_tree.Color { ink_on(k.theme, k.theme.destructive, k.surface()) }
+
+/// `ink` goes towards the foreground only as far as text on `ground` needs.
+fn ink_on(theme: KitTheme, ink: zrowui_core_tree.Color, ground: zrowui_core_tree.Color) -> zrowui_core_tree.Color {
+    for step in 0u32..20u32 {
+        let c = mix(ink, theme.foreground, step.to_f32() * 0.05f32)
+        if contrast(c, ground) >= 4.5f32 { return c }
+    }
+    theme.foreground
+}
+
+/// Bind any additional editor events here before composing the frame.
+pub fn input_editor<Msg>(k: Kit, p: InputProps, move change: Msg) -> zrowui_ui.View<Msg> {
+    let style = text_style(k, .Body, if p.read_only && !p.disabled { quiet_on(k.theme, over(k.surface(), k.theme.hover)) } else { k.theme.foreground })
+        .min_width(0.0f32).flex_grow(1.0f32)
+        .flex_shrink(1.0f32).align_self(.Stretch).padding_xy(k.size.px - 1.0f32, 0.0f32).clip(true)
+    let v = zrowui_ui.text_field<Msg>(p.id, p.value, p.placeholder, style)
+        .with_ax_label(p.label).with_state(.Invalid, p.invalid).with_secure(p.secure).read_only(p.read_only)
+        .placeholder_color(k.theme.muted_foreground).selection_color(k.theme.selection).caret_color(k.theme.foreground)
+    if p.disabled { return v.with_disabled(true).with_focusable(false).with_clickable(false) }
+    if p.auto_focus { v = v.autofocus() }
+    if !p.read_only { v = v.on_change(move change) }
+    v
+}
+
+/// Hover fills the frame, focus clears the fill and darkens the edge. The focus edge also wins over an error,
+/// because the message below the field already names the problem.
+fn input_frame<Msg>(k: Kit, p: InputProps, radius: f32, move children: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    let edge = if p.invalid { alpha_f(k.theme.destructive, 0.5f32) } else { k.theme.border }
+    let bg = if p.read_only && !p.disabled { k.theme.hover } else { zrowui_ui.transparent() }
+    let style = zrowui_ui.Style.new().min_width(0.0f32).border(1.0f32, edge).border_radius(radius)
+        .background_color(bg).align_items(.Center).clip(true).flex_shrink(0.0f32)
+    let v = zrowui_ui.row<Msg>(style, move children).with_key("${p.id}-box").with_test_id("${p.id}-box").group("input")
+    if p.disabled { return v.merge_style(zrowui_ui.Style.new().opacity(0.5f32).pointer_events(.None)) }
+    v.when(.Hovered, zrowui_ui.Style.new().background_color(k.theme.hover))
+        .when(.FocusWithin, zrowui_ui.Style.new().background_color(bg).border_color(alpha_f(k.theme.foreground, 0.4f32)))
+        .with_transition(tween(.Fast))
+}
+
+/// A glyph inside a field: muted at rest, dark and heavier while the field is hovered or focused.
+fn input_icon<Msg>(k: Kit, name: IconName) -> zrowui_ui.View<Msg> { lit_icon<Msg>(k, name, k.size.icon, "input") }
+
+/// The same for any group, such as a small button.
+fn lit_icon<Msg>(k: Kit, name: IconName, px: f32, group: str) -> zrowui_ui.View<Msg> {
+    let layer = zrowui_ui.Style.new().position(.Absolute).inset(0.0f32)
+    let lit = zrowui_ui.Style.new().opacity(1.0f32)
+    let gone = zrowui_ui.Style.new().opacity(0.0f32)
+    let heavy = icon_draw<Msg>(icon_key(name.key_name(), true), icon_vector(name, ICON_STROKE_ACTIVE), px, k.theme.foreground)
+    zrowui_ui.box_view<Msg>(icon_cell(px), [
+        icon<Msg>(name, px, k.theme.muted_foreground).merge_style(layer).with_transition(fade())
+            .when_group(group, .Hovered, gone).when_group(group, .FocusWithin, gone),
+        heavy.merge_style(layer.opacity(0.0f32)).with_transition(fade())
+            .when_group(group, .Hovered, lit).when_group(group, .FocusWithin, lit),
+    ])
+}
+
+pub fn input_box<Msg>(k: Kit, p: InputProps, move editor: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    input_frame<Msg>(k, p, k.shape.input, [move editor]).merge_style(zrowui_ui.Style.new().height(k.size.control))
+}
+
+pub fn input<Msg>(k: Kit, p: InputProps, move change: Msg) -> zrowui_ui.View<Msg> {
+    input_box<Msg>(k, p, input_editor<Msg>(k, p, move change))
+}
+
+pub fn input_password<Msg>(k: Kit, p: InputProps, move change: Msg) -> zrowui_ui.View<Msg> {
+    input<Msg>(k, p.clone().with_password(true), move change)
+}
+
+/// Trailing show/hide control for secure text fields.
+pub fn password_toggle<Msg>(k: Kit, id: str, revealed: bool, disabled: bool, move toggle: Msg) -> zrowui_ui.View<Msg> {
+    let edge = k.size.segment_item
+    let title = if revealed { "Hide password" } else { "Show password" }
+    let style = zrowui_ui.Style.new().size(edge, edge).align_items(.Center).justify_content(.Center)
+        .border_radius(nested_radius(k.shape.input, k.size.segment_pad, 0.0f32)).flex_shrink(0.0f32)
+    let v = zrowui_ui.box_view<Msg>(style, [swapping_icon<Msg>(.Eye, .EyeOff, revealed, k.size.icon, k.theme.muted_foreground)])
+        .with_role("button").with_ax_label(title).with_test_id("$id.reveal")
+    if disabled { return v.with_disabled(true).with_focusable(false) }
+    v.on_click(move toggle).with_focusable(true).tooltip(title, zrowui_ui.AnchoredPlacement.above())
+        .merge_style(zrowui_ui.Style.new().cursor(.Pointer).hover_bg(k.theme.hover).press_bg(k.theme.active))
+        .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus))
+        .with_transition(tween(.Fast))
+}
+
+/// Password input paired with a leading icon slot and animated reveal toggle.
+pub fn input_password_reveal<Msg>(
+    k: Kit, p: InputProps, revealed: bool, leading: Option<IconName>, mode: InputLabel, move change: Msg, move toggle: Msg,
+) -> zrowui_ui.View<Msg> {
+    let secure = p.clone().with_password(!revealed)
+    let eye = password_toggle<Msg>(k, p.id, revealed, p.disabled, move toggle)
+    input_group<Msg>(k, secure, leading, mode, move change, .Some(move eye))
+}
+
+@derive(Copy, Eq, Show)
+pub struct TextAreaProps {
+    pub min_lines: u32
+    pub max_lines: u32
+    pub enter: zrowui_ui.EnterKey
+}
+
+pub fn TextAreaProps.new() -> TextAreaProps { TextAreaProps { min_lines: 3u32, max_lines: 10u32, enter: .AddsLine } }
+pub fn TextAreaProps.with_lines(move p: TextAreaProps, min_lines: u32, max_lines: u32) -> TextAreaProps {
+    p.min_lines = min_lines; p.max_lines = max_lines; p
+}
+pub fn TextAreaProps.with_enter(move p: TextAreaProps, enter: zrowui_ui.EnterKey) -> TextAreaProps {
+    p.enter = enter; p
+}
+
+pub fn text_area<Msg>(k: Kit, p: InputProps, lines: TextAreaProps, move change: Msg) -> zrowui_ui.View<Msg> {
+    let line = k.size.pair(.Body).line_height
+    let pad = (k.size.control - line - 2.0f32) / 2.0f32
+    let min_lines = std.num.max(1u32, lines.min_lines)
+    let max_lines = std.num.max(min_lines, lines.max_lines)
+    let style = zrowui_ui.Style.new().padding_xy(k.size.px - 1.0f32, pad).min_height(min_lines.to_f32() * line + pad * 2.0f32)
+    let editor = input_editor<Msg>(k, p, move change).merge_style(style).multiline(max_lines.to_f32() * line + pad * 2.0f32, lines.enter)
+    let radius = if k.shape.variant is .Pill { k.shape.merged_bg } else { k.shape.input }
+    input_frame<Msg>(k, p, radius, [move editor])
+}
+
+/// Looks like a text field and works like a button. The host opens the file panel on `choose` and gives the picked name back.
+pub fn input_file<Msg>(k: Kit, id: str, label: str, name: str, placeholder: str, disabled: bool, move choose: Msg) -> zrowui_ui.View<Msg> {
+    let empty = name.is_empty()
+    let ink = if empty { k.theme.muted_foreground } else { k.theme.foreground }
+    let line = zrowui_ui.text<Msg>(if empty { placeholder } else { name }, text_style(k, .Body, ink).no_wrap().ellipsis().min_width(0.0f32).flex_shrink(1.0f32))
+    let v = input_frame<Msg>(k, InputProps.new(id, name, label).with_disabled(disabled), k.shape.input, [input_icon<Msg>(k, if empty { .Upload } else { .FileText }), move line])
+        .merge_style(zrowui_ui.Style.new().height(k.size.control).padding_xy(k.size.px - 1.0f32, 0.0f32).gap(k.size.gap))
+        .with_role("button").with_ax_label(if empty { "$label, ${placeholder}" } else { "$label, $name" }).with_test_id(id)
+    if disabled { return v.with_disabled(true).with_focusable(false) }
+    v.on_click(move choose).with_focusable(true).merge_style(zrowui_ui.Style.new().cursor(.Pointer))
+        .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus))
+}

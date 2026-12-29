@@ -1,0 +1,136 @@
+namespace zrowui_fluidkit
+
+pub const SUBMENU_DWELL_MS: u64 = 100u64
+/// The pointer may rest this long on its way to an open submenu.
+pub const SUBMENU_GRACE_MS: u64 = 300u64
+const SUBMENU_BUFFER: f32 = 6.0f32
+
+/// Is (x, y) on the way from `apex` to the near edge of `target`? The way is a triangle from the point where the pointer
+/// was last on the trigger to the two near corners, a little wider than the straight lines.
+pub fn in_safe_triangle(apex: [f32; 2], target: ItemRect, x: f32, y: f32) -> bool {
+    if target.width <= 0.0f32 || target.height <= 0.0f32 { return false }
+    let right = target.x + target.width
+    let edge = if apex[0] <= target.x { target.x } else if apex[0] >= right { right } else { return target.contains(x, y) }
+    let toward = if edge >= apex[0] { 1.0f32 } else { -1.0f32 }
+    let from = apex[0] - toward * SUBMENU_BUFFER
+    let run = (edge - from) * toward
+    let along = (x - from) * toward
+    if along < 0.0f32 || along > run { return false }
+    let t = along / run
+    let top = apex[1] + (target.y - SUBMENU_BUFFER - apex[1]) * t
+    let bottom = apex[1] + (target.y + target.height + SUBMENU_BUFFER - apex[1]) * t
+    y >= top && y <= bottom
+}
+
+@derive(Eq, Show)
+enum BranchWish { Nothing, Open(str), Rest(str) }
+
+/// One open submenu of a menu, and the row the pointer wants next. The parent's cursor stays on the open row until the
+/// pointer has left the way to the submenu. A deeper level is another `MenuBranch` with this one's `menu` as its parent.
+pub struct MenuBranch {
+    pub id: str
+    pub menu: MenuState
+    rect: ItemRect
+    apex: [f32; 2]
+    /// Where the pointer is now, the next apex.
+    at: [f32; 2]
+    wish: BranchWish
+    grace: bool
+    timer: KitTimer
+}
+
+pub fn MenuBranch.new() -> MenuBranch {
+    MenuBranch { id: "", menu: MenuState.new(), rect: ItemRect {}, apex: [0.0f32, 0.0f32], at: [0.0f32, 0.0f32], wish: .Nothing, grace: false, timer: KitTimer {} }
+}
+
+pub fn MenuBranch.is_open(b: MenuBranch, id: str) -> bool { b.menu.open && b.id == id }
+
+pub fn MenuBranch.close(mut b: MenuBranch) { b = MenuBranch.new() }
+
+fn MenuBranch.show(mut b: MenuBranch, id: str, by_key: bool) {
+    if b.is_open(id) { if by_key { b.menu.idle = false } }
+    else {
+        let at = b.at
+        b = MenuBranch.new()
+        b.apex = at
+        b.at = at
+        b.id = id.clone()
+        b.menu.update(.Open(.First), "")
+        b.menu.idle = !by_key
+    }
+    b.forget()
+}
+
+fn MenuBranch.forget(mut b: MenuBranch) { b.wish = .Nothing; b.grace = false; b.timer.stop() }
+
+/// Give this every action of the parent menu, in place of `parent.update`. Picks still belong to the owner.
+pub fn MenuBranch.parent(mut b: MenuBranch, mut parent: MenuState, action: MenuAction, ev: zrowui_ui.UiEvent) {
+    let pointer = ev.kind == .Hover || ev.kind == .PointerMove
+    match action {
+        .Aim(id) => {
+            if !pointer { parent.update(action, ""); b.show(id, false); return }
+            if b.is_open(id) {
+                b.apex = [ev.x, ev.y]
+                b.at = b.apex
+                b.forget()
+                parent.update(action, "")
+            } else { b.want(mut parent, .Open(id.clone()), ev) }
+        }
+        .Focus(.Item(id)) => {
+            if pointer { b.want(mut parent, .Rest(id.clone()), ev); return }
+            parent.update(action, "")
+            if !b.is_open(id) { b.close() }
+        }
+        .Branch(id) => {
+            parent.cursor = .Item(id.clone())
+            b.show(id, true)
+        }
+        .Place | .Enter | .Leave | .Blur | .Type => parent.update(action, "")
+        _ => { b.close(); parent.update(action, ev.value) }
+    }
+}
+
+fn MenuBranch.want(mut b: MenuBranch, mut parent: MenuState, wish: BranchWish, ev: zrowui_ui.UiEvent) {
+    b.at = [ev.x, ev.y]
+    if b.menu.open && in_safe_triangle(b.apex, b.rect, ev.x, ev.y) {
+        // Every move on the way starts the wait again. Only a pointer that stops here changes the row.
+        b.wish = wish.clone()
+        b.grace = true
+        b.timer.start(SUBMENU_GRACE_MS)
+        return
+    }
+    let id = match wish { .Open(id) | .Rest(id) => id.clone(), .Nothing => return }
+    parent.update(.Focus(.Item(id)), "")
+    if wish is .Rest(_) && !b.menu.open { b.forget(); return }
+    if b.wish != wish || b.grace {
+        b.wish = wish.clone()
+        b.grace = false
+        b.timer.start(SUBMENU_DWELL_MS)
+    }
+}
+
+/// Give this every action of the submenu.
+pub fn MenuBranch.child(mut b: MenuBranch, action: MenuAction, ev: zrowui_ui.UiEvent) {
+    match action {
+        .Place => {
+            b.rect = ItemRect { x: ev.box_x, y: ev.box_y, width: ev.box_w, height: ev.box_h }
+            b.menu.room = if b.menu.room == 0.0f32 { ev.box_w } else { std.f32.min(b.menu.room, ev.box_w) }
+        }
+        .Close => b.close()
+        _ => { b.forget(); b.menu.update(action, ev.value) }
+    }
+}
+
+/// True when a submenu opened, changed or closed. Call it while `wants_tick`.
+pub fn MenuBranch.tick(mut b: MenuBranch, mut parent: MenuState, now_ms: u64) -> bool {
+    let _ = b.menu.prefix_timer.tick(now_ms)
+    if !b.timer.tick(now_ms) { return false }
+    match b.wish.clone() {
+        .Open(id) => { parent.update(.Focus(.Item(id.clone())), ""); b.show(id, false) }
+        .Rest(id) => { parent.update(.Focus(.Item(id)), ""); b.close() }
+        .Nothing => return false
+    }
+    true
+}
+
+pub fn MenuBranch.wants_tick(b: MenuBranch) -> bool { b.timer.is_running() || b.menu.prefix_timer.is_running() }

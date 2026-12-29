@@ -1,0 +1,234 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub struct Kit {
+    pub theme: KitTheme
+    pub size: Size
+    pub shape: Shape
+    pub scale: f32
+    pub level: u32
+}
+
+@derive(Copy, Eq, Show)
+pub enum KitFont { System, Menlo }
+
+@derive(Copy, Eq, Show)
+pub struct KitTheme {
+    pub frosted_glass: Option<bool>
+    pub dark: bool
+    pub surface1: zrowui_core_tree.Color
+    pub surface2: zrowui_core_tree.Color
+    pub surface3: zrowui_core_tree.Color
+    pub surface4: zrowui_core_tree.Color
+    pub surface5: zrowui_core_tree.Color
+    pub surface6: zrowui_core_tree.Color
+    pub surface7: zrowui_core_tree.Color
+    pub surface8: zrowui_core_tree.Color
+    pub foreground: zrowui_core_tree.Color
+    pub muted_foreground: zrowui_core_tree.Color
+    pub accent: zrowui_core_tree.Color
+    pub accent_hover: zrowui_core_tree.Color
+    pub accent_text: zrowui_core_tree.Color
+    pub input: zrowui_core_tree.Color
+    pub focus: zrowui_core_tree.Color
+    pub border: zrowui_core_tree.Color
+    pub hover: zrowui_core_tree.Color
+    pub active: zrowui_core_tree.Color
+    pub tint: zrowui_core_tree.Color
+    pub tint_hover: zrowui_core_tree.Color
+    pub destructive: zrowui_core_tree.Color
+    pub destructive_soft: zrowui_core_tree.Color
+    pub info: zrowui_core_tree.Color
+    pub success: zrowui_core_tree.Color
+    pub warning: zrowui_core_tree.Color
+    pub inverse: zrowui_core_tree.Color
+    pub inverse_text: zrowui_core_tree.Color
+    pub scrollbar: zrowui_core_tree.Color
+    pub scrollbar_hover: zrowui_core_tree.Color
+    pub scrollbar_active: zrowui_core_tree.Color
+    pub selection: zrowui_core_tree.Color
+    /// The one brand color: switch tracks, drop rings, the copy highlight and focus.
+    pub brand: zrowui_core_tree.Color
+    /// Quiet solid grounds: a tab track, the grey of a badge, a selected swatch.
+    pub muted: zrowui_core_tree.Color
+    pub neutral: zrowui_core_tree.Color
+    pub selected: zrowui_core_tree.Color
+    pub mark: zrowui_core_tree.Color
+    pub mark_active: zrowui_core_tree.Color
+    pub mark_active_foreground: zrowui_core_tree.Color
+    pub font: KitFont
+    pub mono_font: KitFont
+}
+
+pub fn Kit.light() -> Kit { Kit.new(KitTheme.light()) }
+pub fn Kit.dark() -> Kit { Kit.new(KitTheme.dark()) }
+
+pub fn Kit.new(theme: KitTheme) -> Kit {
+    Kit { theme: theme, size: Size.new(.Default, 1.0f32), shape: Shape.new(.Rounded), scale: 1.0f32, level: 1u32 }
+}
+
+pub fn KitTheme.light() -> KitTheme {
+    KitTheme {
+        frosted_glass: .None,
+        dark: false,
+        surface1: zrowui_ui.hex(0xfafafau32),
+        surface2: zrowui_ui.hex(0xfcfcfcu32),
+        surface3: zrowui_ui.hex(0xffffffu32),
+        surface4: zrowui_ui.hex(0xffffffu32),
+        surface5: zrowui_ui.hex(0xffffffu32),
+        surface6: zrowui_ui.hex(0xffffffu32),
+        surface7: zrowui_ui.hex(0xffffffu32),
+        surface8: zrowui_ui.hex(0xffffffu32),
+        foreground: zrowui_ui.hex(0x171717u32),
+        muted_foreground: zrowui_ui.hex(0x737373u32),
+        accent: zrowui_ui.hex(0x171717u32),
+        accent_hover: zrowui_ui.hex(0x2e2e2eu32),
+        accent_text: zrowui_ui.hex(0xfafafau32),
+        input: zrowui_ui.hex(0xe5e5e5u32),
+        focus: zrowui_ui.hex(0x6b97ffu32),
+        border: zrowui_ui.hex_rgba(0x0000001fu32),
+        hover: zrowui_ui.hex_rgba(0x0000000au32),
+        active: zrowui_ui.hex_rgba(0x00000012u32),
+        tint: zrowui_ui.hex_rgba(0x00000014u32),
+        tint_hover: zrowui_ui.hex_rgba(0x00000011u32),
+        destructive: zrowui_ui.hex(0xef4444u32),
+        destructive_soft: zrowui_ui.hex(0xfef2f2u32),
+        info: zrowui_ui.hex(0x3b82f6u32),
+        success: zrowui_ui.hex(0x22c55eu32),
+        warning: zrowui_ui.hex(0xf59e0bu32),
+        inverse: zrowui_ui.hex(0x171717u32),
+        inverse_text: zrowui_ui.hex(0xf5f5f5u32),
+        scrollbar: zrowui_ui.hex_rgba(0x00000014u32),
+        scrollbar_hover: zrowui_ui.hex_rgba(0x0000001fu32),
+        scrollbar_active: zrowui_ui.hex_rgba(0x00000029u32),
+        selection: zrowui_ui.hex_rgba(0x6b97ff40u32),
+        brand: zrowui_ui.hex(0x6b97ffu32),
+        muted: zrowui_ui.hex(0xf4f4f5u32),
+        neutral: zrowui_ui.hex(0xe5e5e5u32),
+        selected: zrowui_ui.hex(0xd4d4d4u32),
+        mark: zrowui_ui.hex_rgba(0xfacc1566u32),
+        mark_active: zrowui_ui.hex(0xfacc15u32),
+        mark_active_foreground: zrowui_ui.hex(0x171717u32),
+        font: .System,
+        mono_font: .Menlo,
+    }
+}
+
+pub fn KitTheme.dark() -> KitTheme {
+    KitTheme {
+        frosted_glass: .None,
+        dark: true,
+        surface1: zrowui_ui.hex(0x171717u32),
+        surface2: zrowui_ui.hex(0x1e1e1eu32),
+        surface3: zrowui_ui.hex(0x252525u32),
+        surface4: zrowui_ui.hex(0x2c2c2cu32),
+        surface5: zrowui_ui.hex(0x333333u32),
+        surface6: zrowui_ui.hex(0x3a3a3au32),
+        surface7: zrowui_ui.hex(0x414141u32),
+        surface8: zrowui_ui.hex(0x484848u32),
+        foreground: zrowui_ui.hex(0xf5f5f5u32),
+        muted_foreground: zrowui_ui.hex(0xa3a3a3u32),
+        accent: zrowui_ui.hex(0xf5f5f5u32),
+        accent_hover: zrowui_ui.hex(0xddddddu32),
+        accent_text: zrowui_ui.hex(0x171717u32),
+        input: zrowui_ui.hex(0x404040u32),
+        focus: zrowui_ui.hex(0x6b97ffu32),
+        border: zrowui_ui.hex_rgba(0xffffff1fu32),
+        hover: zrowui_ui.hex_rgba(0xffffff0fu32),
+        active: zrowui_ui.hex_rgba(0xffffff1au32),
+        tint: zrowui_ui.hex_rgba(0xffffff40u32),
+        tint_hover: zrowui_ui.hex_rgba(0xffffff33u32),
+        destructive: zrowui_ui.hex(0xfca5a5u32),
+        destructive_soft: zrowui_ui.hex(0x450a0au32),
+        info: zrowui_ui.hex(0x93c5fdu32),
+        success: zrowui_ui.hex(0x86efacu32),
+        warning: zrowui_ui.hex(0xfcd34du32),
+        inverse: zrowui_ui.hex(0xf5f5f5u32),
+        inverse_text: zrowui_ui.hex(0x171717u32),
+        scrollbar: zrowui_ui.hex_rgba(0xffffff14u32),
+        scrollbar_hover: zrowui_ui.hex_rgba(0xffffff1fu32),
+        scrollbar_active: zrowui_ui.hex_rgba(0xffffff29u32),
+        selection: zrowui_ui.hex_rgba(0x6b97ff66u32),
+        brand: zrowui_ui.hex(0x6b97ffu32),
+        muted: zrowui_ui.hex(0x1e1e1eu32),
+        neutral: zrowui_ui.hex(0x525252u32),
+        selected: zrowui_ui.hex(0x525252u32),
+        mark: zrowui_ui.hex_rgba(0xfacc152eu32),
+        mark_active: zrowui_ui.hex(0xfacc15u32),
+        mark_active_foreground: zrowui_ui.hex(0x171717u32),
+        font: .System,
+        mono_font: .Menlo,
+    }
+}
+
+/// A share of the color as it is, like `bg-hover/50`. For tokens that are already see-through: `hover`, `active`, `border`, `tint`.
+pub fn faded(c: zrowui_core_tree.Color, share: f32) -> zrowui_core_tree.Color {
+    alpha_f(c, c.a.to_f32() / 255.0f32 * std.f32.clamp(share, 0.0f32, 1.0f32))
+}
+
+/// Sets the opacity and forgets the one there was. For solid colors: on `hover` a third of an opacity is a dark slab, so use `faded` there.
+pub fn alpha_f(c: zrowui_core_tree.Color, a: f32) -> zrowui_core_tree.Color {
+    zrowui_ui.with_alpha(c, std.f32.round(std.f32.clamp(a, 0.0f32, 1.0f32) * 255.0f32).to_u8())
+}
+
+/// `a` with a share `t` of `b`, weighed by how much each covers, as `color-mix` of CSS does: a trace of see-through black stays a trace.
+pub fn mix(a: zrowui_core_tree.Color, b: zrowui_core_tree.Color, t: f32) -> zrowui_core_tree.Color {
+    let k = std.f32.clamp(t, 0.0f32, 1.0f32)
+    let cover = a.a.to_f32() * (1.0f32 - k) + b.a.to_f32() * k
+    if cover <= 0.0f32 { return zrowui_ui.with_alpha(a, 0u8) }
+    let share = b.a.to_f32() * k / cover
+    zrowui_ui.with_alpha(zrowui_ui.mix_color(a, b, share), std.f32.round(cover).to_u8())
+}
+
+/// `tint` laid over a solid `base`, as one solid color.
+pub fn composite(base: zrowui_core_tree.Color, tint: zrowui_core_tree.Color, a: f32) -> zrowui_core_tree.Color {
+    let k = tint.a.to_f32() / 255.0f32 * std.f32.clamp(a, 0.0f32, 1.0f32)
+    zrowui_ui.with_alpha(zrowui_ui.mix_color(base, tint, k), 255u8)
+}
+
+fn linear(v: u8) -> f32 {
+    let x = v.to_f32() / 255.0f32
+    if x <= 0.04045f32 { x / 12.92f32 } else { std.f32.pow((x + 0.055f32) / 1.055f32, 2.4f32) }
+}
+
+fn light_of(c: zrowui_core_tree.Color) -> f32 { linear(c.r) * 0.2126f32 + linear(c.g) * 0.7152f32 + linear(c.b) * 0.0722f32 }
+
+/// How well two opaque colors can be told apart, from 1 to 21, by the measure of WCAG.
+pub fn contrast(a: zrowui_core_tree.Color, b: zrowui_core_tree.Color) -> f32 {
+    let x = light_of(a)
+    let y = light_of(b)
+    (std.f32.max(x, y) + 0.05f32) / (std.f32.min(x, y) + 0.05f32)
+}
+
+/// The ink of quiet text on `ground`. On the page it is `muted_foreground`; on a hovered or selected row, where that is hard to read, it goes
+/// towards the foreground as far as it has to.
+pub fn quiet_on(theme: KitTheme, ground: zrowui_core_tree.Color) -> zrowui_core_tree.Color {
+    for step in 0u32..10u32 {
+        let ink = mix(theme.muted_foreground, theme.foreground, step.to_f32() * 0.1f32)
+        if contrast(ink, ground) >= 4.5f32 { return ink }
+    }
+    theme.foreground
+}
+
+test "quiet text can be read on every surface, plain, hovered and selected" {
+    for theme in [KitTheme.light(), KitTheme.dark()] {
+        for level in 1u32..=8u32 {
+            let page = surface_of(theme, level)
+            for ground in [page, over(page, theme.hover), over(page, theme.active)] { assert contrast(quiet_on(theme, ground), ground) >= 4.5f32 }
+        }
+        assert quiet_on(theme, surface_of(theme, 1u32)) == theme.muted_foreground
+    }
+}
+
+pub fn over(base: zrowui_core_tree.Color, tint: zrowui_core_tree.Color) -> zrowui_core_tree.Color {
+    composite(base, tint, 1.0f32)
+}
+
+test "a trace of see-through black stays a trace, mixed or faded" {
+    let k = Kit.light()
+    let laid = mix(k.theme.hover, k.theme.surface1, 0.55f32)
+    // Over white the mix is never darker than the fill it began with.
+    assert over(k.theme.surface3, laid).r >= over(k.theme.surface3, k.theme.hover).r
+    assert faded(k.theme.hover, 0.5f32).a <= k.theme.hover.a / 2u8 + 1u8 && faded(k.theme.hover, 1.0f32) == k.theme.hover
+    assert alpha_f(k.theme.foreground, 0.5f32).a == 128u8
+}

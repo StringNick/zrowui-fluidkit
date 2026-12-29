@@ -1,0 +1,108 @@
+namespace fluid_app
+
+fn open_gallery(w: u32, h: u32) -> Option<zrowui_ui.AppSession<fluid_gallery.Msg>> needs { zrowui_ui.Headless, std.sys.Host } {
+    let cfg = zrowui_ui.AppConfig.default_with("Fluid", w, h).with_ui_font_in("Inter", ["fonts/inter"])
+    let sess = zrowui_ui.AppSession.new<fluid_gallery.Msg>(cfg) catch { _ => return .None }
+    sess.set_time_ms(0u64)
+    .Some(move sess)
+}
+
+/// What is on the screen after everything is built anew: if a kept part was out of date, it differs.
+fn stale(mut sess: zrowui_ui.AppSession<fluid_gallery.Msg>, mut s: fluid_gallery.State) -> bool needs { zrowui_ui.Headless, std.sys.Host } {
+    if !render(mut sess, mut s) { return true }
+    let kept = sess.last_rgba.clone()
+    s.reset_kept()
+    sess.mount(fluid_gallery.gallery(mut s, true))
+    sess.advance_time_ms(17u64)
+    let _ = sess.step_frame() catch { _ => return true }
+    let changed = 0u64
+    for i in 0u64..kept.len() { if kept[i] != sess.last_rgba[i] { changed += 1u64 } }
+    if changed > 0u64 { std.sys.Stdio.eprintln("${s.page}: $changed bytes were out of date") }
+    changed > 0u64
+}
+
+fn say(mut s: fluid_gallery.State, move m: fluid_gallery.Msg) { let _ = fluid_gallery.update(mut s, move m, zrowui_ui.UiEvent.empty()) }
+
+test "nothing kept is out of date after theme, density, shape, zoom, search and page" {
+    provide { zrowui_ui.Headless, std.sys.Host } {
+        let .Some(sess) = open_gallery(1000u32, 700u32) else { assert false; return }
+        defer sess.close()
+        let s = fluid_gallery.State.new()
+        // Those with parts of their own, and one that is built as a whole.
+        let pages: Vec<fluid_gallery.Page> = [.Overview, .Hover, .Motion, .Typography, .Sizes, .Surfaces, .Icons, .Tabs]
+        for page in pages {
+            say(mut s, .Go(page))
+            assert !stale(mut sess, mut s)
+            say(mut s, .Theme)
+            assert !stale(mut sess, mut s)
+            say(mut s, .Density)
+            assert !stale(mut sess, mut s)
+            say(mut s, .Shape)
+            assert !stale(mut sess, mut s)
+            say(mut s, if s.zoom < 120u32 { .ZoomIn } else { .ResetZoom })
+            assert !stale(mut sess, mut s)
+        }
+        let typed = zrowui_ui.UiEvent.empty()
+        typed.value = "date"
+        let _ = fluid_gallery.update(mut s, .Search, typed.clone())
+        assert !stale(mut sess, mut s) && sess.box_of_test_id("nav-Page.Calendar").is_some() && sess.box_of_test_id("nav-Page.Motion").is_none()
+        typed.value = ""
+        let _ = fluid_gallery.update(mut s, .Search, typed)
+        assert !stale(mut sess, mut s) && sess.box_of_test_id("nav-Page.Motion").is_some()
+    }
+}
+
+test "what is pressed on a page with kept parts is seen at once" {
+    provide { zrowui_ui.Headless, std.sys.Host } {
+        let .Some(sess) = open_gallery(1000u32, 1500u32) else { assert false; return }
+        defer sess.close()
+        let s = fluid_gallery.State.new()
+        assert render(mut sess, mut s)
+        let on_first: Vec<str> = ["overview-file-3", "overview-file-1", "overview-publish", "overview-alert-2", "overview-digest-2", "overview-quality-0"]
+        for id in on_first { assert press(mut sess, mut s, id) && !stale(mut sess, mut s) }
+        assert s.overview.picked[3] && !s.overview.picked[1] && s.overview.published && s.overview.alerts[2] && s.overview.digest == 2u64 && s.overview.quality == 0u64
+        say(mut s, .Go(.Hover))
+        assert render(mut sess, mut s)
+        let on_hover: Vec<str> = ["motion-folder-3", "motion-person-2", "motion-person-1", "motion-format-2", "motion-tool-5", "motion-reach"]
+        for id in on_hover { assert press(mut sess, mut s, id) && !stale(mut sess, mut s) }
+        assert s.motion.folder == 3u32 && s.motion.invited[2] && !s.motion.invited[1] && s.motion.format == 2u32 && s.motion.tool == 5u32 && !s.motion.reach
+    }
+}
+
+test "in a low window the list scrolls and the window does not grow" {
+    provide { zrowui_ui.Headless, std.sys.Host } {
+        let .Some(sess) = open_gallery(1200u32, 640u32) else { assert false; return }
+        defer sess.close()
+        let s = fluid_gallery.State.new()
+        assert render(mut sess, mut s)
+        let root = sess.box_of_test_id("gallery") ?? [0.0f32; 4]
+        assert root[3] == 640.0f32
+        let before = sess.box_of_test_id("nav-Page.Motion") ?? [0.0f32; 4]
+        sess.next_ts_ns += 20_000_000u64
+        sess.feed(zrowui_engine.HostInput.wheel(100.0f32, 400.0f32, 0.0f32, 200.0f32, sess.next_ts_ns))
+        assert render(mut sess, mut s)
+        let after = sess.box_of_test_id("nav-Page.Motion") ?? [0.0f32; 4]
+        assert after[1] < before[1] - 50.0f32
+    }
+}
+
+test "asking for the search focuses it, in the sidebar or in the drawer" {
+    provide { zrowui_ui.Headless, std.sys.Host } {
+        for w in [1200u32, 390u32] {
+            let .Some(sess) = open_gallery(w, 820u32) else { assert false; return }
+            let t = zrowui_ui.UiDriver.new<fluid_gallery.Msg>(move sess)
+            defer t.close()
+            let s = fluid_gallery.State.new()
+            assert render(mut t.sess, mut s)
+            t.key("Meta+K")
+            let _ = hear(mut t.sess, mut s)
+            assert render(mut t.sess, mut s) && s.drawer == (w == 390u32)
+            t.type_text("dial")
+            let _ = hear(mut t.sess, mut s)
+            assert s.query == "dial" && render(mut t.sess, mut s)
+            t.key("Enter")
+            let _ = hear(mut t.sess, mut s)
+            assert s.page == .Dialogs && !s.drawer && !stale(mut t.sess, mut s)
+        }
+    }
+}

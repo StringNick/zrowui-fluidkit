@@ -1,0 +1,69 @@
+namespace zrowui_fluidkit
+
+/// The grounds of the selected rows of a vertical list, under the rows. Neighbours read as one block: the corners between them are square and the
+/// seam is closed. A row selected between two blocks closes in from both sides until the halves meet in its middle; one taken out of a block
+/// opens the same way. Rows are at `rects`, in the coordinates of the list.
+pub fn selection_fills<Msg>(k: Kit, id: str, rects: [ItemRect], selected: [bool]) -> Vec<zrowui_ui.View<Msg>> {
+    let out: Vec<zrowui_ui.View<Msg>> = []
+    let n = std.num.min(rects.len(), selected.len())
+    for i in 0u64..n {
+        let r = rects[i]
+        if !selected[i] || r.height <= 0.0f32 || r.width <= 0.0f32 { continue }
+        let above = i > 0u64 && selected[i - 1u64] && rects[i - 1u64].height > 0.0f32
+        let below = i + 1u64 < n && selected[i + 1u64] && rects[i + 1u64].height > 0.0f32
+        let top = if above { seam(rects[i - 1u64], r) } else { r.y }
+        let bottom = if below { seam(r, rects[i + 1u64]) } else { r.y + r.height }
+        let middle = std.f32.round(r.y + r.height * 0.5f32)
+        out.push(selection_half<Msg>(k, "$id-sel-$i-a", r, top, middle, above, below, true))
+        out.push(selection_half<Msg>(k, "$id-sel-$i-b", r, middle, bottom, above, below, false))
+    }
+    out
+}
+
+/// Where the grounds of two rows meet: the middle of the gap.
+fn seam(a: ItemRect, b: ItemRect) -> f32 { std.f32.round((a.y + a.height + b.y) * 0.5f32) }
+
+/// Half a row grows out of the block it joins, so its far edge is the one that travels. With a block on one side only the whole row does.
+fn selection_half<Msg>(
+    k: Kit, key: str, r: ItemRect, top: f32, bottom: f32, above: bool, below: bool, upper: bool,
+) -> zrowui_ui.View<Msg> {
+    let h = std.f32.max(0.0f32, bottom - top)
+    let round = k.shape.bg
+    let (tl, bl) = if upper { (if above { 0.0f32 } else { round }, 0.0f32) } else { (0.0f32, if below { 0.0f32 } else { round }) }
+    // The point that stands still, as a fraction of this half.
+    let still = if above && below { if upper { 0.0f32 } else { 1.0f32 } }
+        else if above { if upper { 0.0f32 } else { -1.0f32 } }
+        else if below { if upper { 2.0f32 } else { 1.0f32 } }
+        else { if upper { 1.0f32 } else { 0.0f32 } }
+    let style = zrowui_ui.Style.new().position(.Absolute).left(r.x).top(top).size(r.width, h).background_color(k.theme.active)
+        .border_radius_each(tl, tl, bl, bl).transform_origin(0.5f32, still).pointer_events(.None)
+    let joins = above || below
+    let enter = if joins { zrowui_engine.EnterMotion.still().from_scale_xy(1.0f32, 0.0f32) } else { zrowui_engine.EnterMotion.fade() }
+    let exit = if joins { zrowui_engine.ExitMotion.still(spring(.Moderate)).to_scale_xy(1.0f32, 0.0f32) } else { exit_for(.Moderate) }
+    let moves = zrowui_engine.MOTION_LAYOUT | zrowui_engine.MOTION_TRANSFORM | zrowui_engine.MOTION_RADIUS | zrowui_engine.MOTION_OPACITY
+    zrowui_ui.box_view<Msg>(style, []).with_key(key).with_test_id(key).with_transition(spring(.Moderate).only(moves)).with_enter(enter).with_exit(exit)
+}
+
+/// The rows as the list last measured them, for `selection_fills`. Empty until every row has a place.
+pub fn FluidHover.measured(s: FluidHover, count: u64) -> Vec<ItemRect> {
+    if s.rects.len() != count { return [] }
+    [r for r in s.rects.clone()]
+}
+
+test "neighbours share a square seam, and a lone row keeps its corners" {
+    let k = Kit.light()
+    let rects: Vec<ItemRect> = [ItemRect { x: 0.0f32, y: i.to_f32() * 38.0f32, width: 200.0f32, height: 36.0f32 } for i in 0u32..4u32]
+    let fills = selection_fills<u32>(k, "t", rects.view_of(), [true, true, false, true])
+    assert fills.len() == 6u64
+    let ends = [0.0f32 for _ in 0u32..0u32]
+    for f in fills {
+        let st = f.nodes[f.root.to_u64()].style
+        let top = st.get_rare().top
+        ends.push(top ?? -1.0f32)
+        ends.push((top ?? 0.0f32) + (st.get_height() ?? 0.0f32))
+    }
+    // The first two meet in the middle of the gap between them, without a slit; the last one is as large as its row.
+    assert ends[3] == 37.0f32 && ends[4] == 37.0f32 && ends[7] == 74.0f32
+    assert ends[8] == 114.0f32 && ends[11] == 150.0f32
+    assert selection_fills<u32>(k, "t", [ItemRect {}], [true]).is_empty()
+}

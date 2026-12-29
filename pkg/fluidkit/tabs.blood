@@ -1,0 +1,19 @@
+namespace zrowui_fluidkit
+
+/// Arrows move focus. Only activation changes the selected tab and panel.
+pub fn tabs_subtle<Msg: std.Clone>(k: Kit, p: ChoiceGroupProps<Msg>, items: Vec<ChoiceItem<Msg>>) -> zrowui_ui.View<Msg> {
+    let kids = [choice_tab<Msg>(k, p, items[i], false) for i in 0u64..items.len()]
+    let style = zrowui_ui.Style.new().height(k.size.control + 4.0f32).padding(2.0f32).gap(2.0f32).flex_row().edge_fade(zrowui_core_tree.EdgeFade.x(32.0f32 * k.scale))
+    zrowui_ui.scroll_area_x<Msg>(style, move kids).with_test_id(p.id).with_ax_label(p.label)
+        .with_ax_role(zrowui_core_ax.ROLE_TAB_LIST.to_u16()).roving(.Horizontal)
+}
+
+pub fn tabs<Msg: std.Clone>(k: Kit, p: ChoiceGroupProps<Msg>, items: Vec<ChoiceItem<Msg>>) -> zrowui_ui.View<Msg> {
+    tabs_subtle<Msg>(k, p, items)
+}
+
+pub fn tabs_panel<Msg: std.Clone>(k: Kit, id: str, label: str, move body: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().padding(k.size.px), [move body]).with_key(id)
+        .with_test_id(id).with_ax_label(label).with_ax_role(zrowui_core_ax.ROLE_GROUP.to_u16())
+        .with_transition(spring(.Moderate)).with_enter(zrowui_engine.EnterMotion.fade())
+}

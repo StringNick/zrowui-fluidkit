@@ -1,0 +1,29 @@
+namespace zrowui_fluidkit
+
+/// A one-shot wait for state that has no clock of its own. The first tick starts the wait, a later one ends it,
+/// so an update can arm it without knowing the time.
+@derive(Copy, Eq, Show)
+pub struct KitTimer {
+    wait_ms: u64 = 0u64
+    since: Option<u64> = .None
+    armed: bool = false
+}
+
+pub fn KitTimer.new() -> KitTimer { KitTimer {} }
+pub fn KitTimer.start(mut t: KitTimer, wait_ms: u64) { t = KitTimer { wait_ms: wait_ms, since: .None, armed: true } }
+pub fn KitTimer.stop(mut t: KitTimer) { t.armed = false; t.since = .None }
+pub fn KitTimer.is_running(t: KitTimer) -> bool { t.armed }
+
+/// True once, on the tick that ends the wait. The timer is idle again after it.
+pub fn KitTimer.tick(mut t: KitTimer, now_ms: u64) -> bool {
+    if !t.armed { return false }
+    let .Some(from) = t.since else {
+        t.since = .Some(now_ms)
+        return false
+    }
+    // A clock that went back starts the wait again instead of stretching it.
+    if now_ms < from { t.since = .Some(now_ms); return false }
+    if now_ms - from < t.wait_ms { return false }
+    t.stop()
+    true
+}

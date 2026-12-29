@@ -1,0 +1,12 @@
+namespace zrowui_fluidkit
+
+test "spring travel and shorter ease-in dismissals share each tier" {
+    assert spring(.Fast) == zrowui_engine.Transition.spring(80u32, 0.0f32)
+    assert spring(.Moderate) == zrowui_engine.Transition.spring(160u32, 0.0f32)
+    assert spring(.Slow) == zrowui_engine.Transition.spring(240u32, 0.12f32)
+    assert tween(.Fast) == zrowui_engine.Transition.ease_out(80u16)
+    assert exit_for(.Fast).timing == zrowui_engine.Transition.ease_in(60u16)
+    assert exit_for(.Fast).opacity == 0.0f32
+    assert exit_tween(.Moderate) == zrowui_engine.Transition.ease_in(120u16)
+    assert exit_tween(.Slow) == zrowui_engine.Transition.ease_in(160u16)
+}

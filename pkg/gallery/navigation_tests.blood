@@ -1,0 +1,26 @@
+namespace fluid_gallery
+
+test "search accepts API names and selects the first matching demo" {
+    let s = State.new()
+    let event = zrowui_ui.UiEvent.empty()
+    event.value = "  DatePicker "
+    let _ = update(mut s, .Search, event.clone())
+    let _ = update(mut s, .First, event.clone())
+    assert s.page == .Calendar
+    event.value = "No such component"
+    let _ = update(mut s, .Search, event.clone())
+    let _ = update(mut s, .First, move event)
+    assert s.page == .Calendar
+}
+
+test "zoom and shape preserve the current form draft" {
+    let s = State.new()
+    s.fields.name = "Pulse"
+    for i in 0u32..10u32 { let _ = update(mut s, .ZoomIn, zrowui_ui.UiEvent.empty()) }
+    let _ = update(mut s, .Shape, zrowui_ui.UiEvent.empty())
+    assert s.fields.name == "Pulse" && s.zoom == 150u32 && s.shape == .Pill
+}
+
+test "component names are found as one word and as several" {
+    assert matching("Autocomplete") == [Page.Select] && matching("navigation menu") == [Page.Menus] && matching("data table").contains(.Data)
+}

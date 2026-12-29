@@ -1,0 +1,350 @@
+namespace zrowui_fluidkit
+
+/// One entry of a sidebar. An item with the `parent` of another stands under it and folds with it.
+pub struct SidebarItem {
+    pub id: str
+    pub label: str
+    pub icon: IconName
+    pub group: str
+    pub parent: str
+    pub badge: str
+    pub dot: bool
+}
+
+pub fn SidebarItem.new(id: str, label: str, icon: IconName) -> SidebarItem {
+    SidebarItem { id: id.clone(), label: label.clone(), icon: icon, group: "", parent: "", badge: "", dot: false }
+}
+/// A heading stands where the group changes.
+pub fn SidebarItem.with_group(move i: SidebarItem, group: str) -> SidebarItem { i.group = group.clone(); i }
+pub fn SidebarItem.with_parent(move i: SidebarItem, parent: str) -> SidebarItem { i.parent = parent.clone(); i }
+pub fn SidebarItem.with_badge(move i: SidebarItem, badge: str) -> SidebarItem { i.badge = badge.clone(); i }
+/// A mark for something new.
+pub fn SidebarItem.with_dot(move i: SidebarItem, on: bool) -> SidebarItem { i.dot = on; i }
+
+pub struct SidebarProps {
+    pub id: str
+    pub items: Vec<SidebarItem>
+    pub workspaces: Vec<MenuItem>
+    pub user: str
+    pub user_detail: str
+    pub user_items: Vec<MenuItem>
+    pub width: f32
+    /// Below this width of the frame the sidebar is a drawer.
+    pub drawer_below: f32
+}
+
+pub fn SidebarProps.new(id: str, move items: Vec<SidebarItem>) -> SidebarProps {
+    SidebarProps { id: id.clone(), items: move items, workspaces: [], user: "", user_detail: "", user_items: [], width: 232.0f32, drawer_below: 560.0f32 }
+}
+/// The item with the id of `SidebarNav.workspace` names the header.
+pub fn SidebarProps.with_workspaces(move p: SidebarProps, move items: Vec<MenuItem>) -> SidebarProps { p.workspaces = move items; p }
+pub fn SidebarProps.with_user(move p: SidebarProps, name: str, detail: str, move items: Vec<MenuItem>) -> SidebarProps {
+    p.user = name.clone(); p.user_detail = detail.clone(); p.user_items = move items; p
+}
+pub fn SidebarProps.with_width(move p: SidebarProps, width: f32) -> SidebarProps { p.width = width; p }
+
+pub struct SidebarNav {
+    pub active: str
+    pub workspace: str
+    pub collapsed: bool
+    pub drawer: bool
+    pub closed: Vec<str>
+    hover: FluidHover
+    drawer_hover: FluidHover
+    switcher: MenuState
+    user: MenuState
+}
+
+@derive(Eq, Show)
+pub enum SidebarMsg {
+    Hover(FluidHoverMsg), DrawerHover(FluidHoverMsg),
+    /// Between the full width and the icons.
+    Collapse,
+    Drawer(bool),
+    Fold(bool),
+    Switcher(MenuAction), User(MenuAction),
+}
+
+/// What the owner has to act on. The state has already changed.
+@derive(Eq, Show)
+pub enum SidebarEffect { Open(str), Workspace(str), User(str) }
+
+pub fn SidebarNav.new(active: str, workspace: str) -> SidebarNav {
+    SidebarNav { active: active.clone(), workspace: workspace.clone(), collapsed: false, drawer: false, closed: [],
+        hover: FluidHover.new(), drawer_hover: FluidHover.new(), switcher: MenuState.new(), user: MenuState.new() }
+}
+
+fn sidebar_has_children(items: Vec<SidebarItem>, id: str) -> bool {
+    for i in items { if i.parent == id { return true } }
+    false
+}
+
+/// The rows in sight, in order. A rail has no rows under others.
+fn SidebarNav.rows(s: SidebarNav, items: Vec<SidebarItem>, rail: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0u64..items.len() {
+        if !items[i].parent.is_empty() && (rail || s.closed.contains(items[i].parent)) { continue }
+        out.push(i)
+    }
+    out
+}
+
+/// The active item, or the one it is folded into.
+fn SidebarNav.lit(s: SidebarNav, items: Vec<SidebarItem>, rows: Vec<u64>) -> Option<u32> {
+    let want = s.active.clone()
+    for _ in 0u32..2u32 {
+        for r in 0u64..rows.len() { if items[rows[r]].id == want { return .Some(r.to_u32()) } }
+        let up = ""
+        for i in items { if i.id == want { up = i.parent.clone() } }
+        want = move up
+    }
+    .None
+}
+
+pub fn SidebarNav.is_open(s: SidebarNav, id: str) -> bool { !s.closed.contains(id) }
+
+pub fn SidebarNav.toggle(mut s: SidebarNav, id: str) {
+    if s.closed.contains(id) { s.closed = s.closed.filter { c => c != id } } else { s.closed.push(id.clone()) }
+}
+
+fn SidebarNav.press(mut s: SidebarNav, items: Vec<SidebarItem>, row: u64, in_drawer: bool) -> Option<SidebarEffect> {
+    let rail = s.collapsed && !in_drawer
+    let rows = s.rows(items, rail)
+    if row >= rows.len() { return .None }
+    let id = items[rows[row]].id.clone()
+    if sidebar_has_children(items, id) {
+        // Its rows have no room in the rail.
+        if rail { s.collapsed = false; s.closed = s.closed.filter { c => c != id } } else { s.toggle(id) }
+        let count = s.rows(items, false).len()
+        s.hover.rects.truncate(count)
+        s.drawer_hover.rects.truncate(count)
+        return .None
+    }
+    s.active = id.clone()
+    s.drawer = false
+    .Some(.Open(id))
+}
+
+pub fn SidebarNav.update(mut s: SidebarNav, items: Vec<SidebarItem>, move msg: SidebarMsg, ev: zrowui_ui.UiEvent) -> Option<SidebarEffect> {
+    match move msg {
+        .Hover(m) => if s.hover.update(m, ev) is .Some(i) { return s.press(items, i.to_u64(), false) }
+        .DrawerHover(m) => if s.drawer_hover.update(m, ev) is .Some(i) { return s.press(items, i.to_u64(), true) }
+        .Collapse => { s.collapsed = !s.collapsed; s.hover = FluidHover.new() }
+        .Drawer(on) => { s.drawer = on; s.drawer_hover = FluidHover.new() }
+        .Fold(open) => {
+            let at = if s.drawer { s.drawer_hover.active } else { s.hover.active }
+            let rail = s.collapsed && !s.drawer
+            let rows = s.rows(items, rail)
+            let .Some(i) = at else { return .None }
+            if i.to_u64() >= rows.len() || rail { return .None }
+            let item = items[rows[i.to_u64()]].clone()
+            let id = if item.parent.is_empty() || open { item.id.clone() } else { item.parent.clone() }
+            if sidebar_has_children(items, id) && s.is_open(id) != open {
+                s.toggle(id)
+                for r in 0u64..rows.len() {
+                    if items[rows[r]].id == id { if s.drawer { s.drawer_hover.set_active_index(.Some(r.to_u32())) } else { s.hover.set_active_index(.Some(r.to_u32())) } }
+                }
+            }
+        }
+        .Switcher(a) => {
+            s.switcher.update(a, ev.value)
+            if a is .Pick(id) { s.workspace = id.clone(); s.switcher = MenuState.new(); return .Some(.Workspace(id.clone())) }
+        }
+        .User(a) => {
+            s.user.update(a, ev.value)
+            if a is .Pick(id) { s.user = MenuState.new(); s.drawer = false; return .Some(.User(id.clone())) }
+        }
+    }
+    .None
+}
+
+fn sidebar_hover_msg(move m: FluidHoverMsg) -> SidebarMsg { .Hover(m) }
+fn sidebar_drawer_msg(move m: FluidHoverMsg) -> SidebarMsg { .DrawerHover(m) }
+fn sidebar_switch_msg(move a: MenuAction) -> SidebarMsg { .Switcher(move a) }
+fn sidebar_user_msg(move a: MenuAction) -> SidebarMsg { .User(move a) }
+
+fn sidebar_row_height(k: Kit, sub: bool) -> f32 {
+    let base = if k.size.variant == .Compact { 28.0f32 } else { 32.0f32 }
+    half((if sub { base - 4.0f32 } else { base }) * k.scale)
+}
+
+/// Words are there only while the sidebar is open. They fade in and out; the icons stay where they are.
+fn sidebar_word<Msg>(move v: zrowui_ui.View<Msg>, key: str) -> zrowui_ui.View<Msg> {
+    v.with_key(key).with_transition(tween(.Fast)).with_enter(zrowui_engine.EnterMotion.fade()).with_exit(exit_for(.Fast))
+}
+
+fn sidebar_row(k: Kit, id: str, item: SidebarItem, lit: bool, open: Option<bool>, rail: bool) -> zrowui_ui.View<SidebarMsg> {
+    let sub = !item.parent.is_empty()
+    let ink = if lit { k.theme.foreground } else { k.theme.muted_foreground }
+    let cells: Vec<zrowui_ui.View<SidebarMsg>> = []
+    if !sub { cells.push(thickening_icon<SidebarMsg>(item.icon, k.size.icon, ink, lit, "").with_key("glyph")) }
+    if !rail {
+        cells.push(sidebar_word<SidebarMsg>(zrowui_ui.box_view<SidebarMsg>(zrowui_ui.Style.new().min_width(0.0f32).flex_grow(1.0f32).flex_basis(0.0f32).clip(true), [
+            weight_label<SidebarMsg>(k, item.label, .Body, ink, lit),
+        ]), "label"))
+    }
+    if item.dot { cells.push(zrowui_ui.box_view<SidebarMsg>(zrowui_ui.Style.new().size(half(6.0f32 * k.scale), half(6.0f32 * k.scale)).border_radius(3.0f32 * k.scale)
+        .background_color(k.theme.info).flex_shrink(0.0f32).merge(if rail { zrowui_ui.Style.new().position(.Absolute).top(half(5.0f32 * k.scale)).left(half(22.0f32 * k.scale)) } else { zrowui_ui.Style.new() }), []).with_key("dot")) }
+    if !item.badge.is_empty() && !rail {
+        cells.push(sidebar_word<SidebarMsg>(zrowui_ui.text<SidebarMsg>(item.badge, text_style(k, .Caption, if k.theme.dark { k.theme.muted_foreground } else { zrowui_ui.hex(0x666666u32) }).tabular_nums().no_wrap().flex_shrink(0.0f32)), "badge"))
+    }
+    if !rail { if open is .Some(on) {
+        cells.push(icon<SidebarMsg>(.ChevronRight, half(14.0f32 * k.scale), k.theme.muted_foreground)
+            .merge_style(zrowui_ui.Style.new().rotate(if on { 90.0f32 } else { 0.0f32 })).with_key("chevron").with_transition(spring(.Moderate))
+            .with_enter(zrowui_engine.EnterMotion.fade()).with_exit(exit_for(.Fast)))
+    } }
+    let pad = half(8.0f32 * k.scale)
+    let style = zrowui_ui.Style.new().height(sidebar_row_height(k, sub)).align_items(.Center).gap(pad).flex_shrink(0.0f32).min_width(0.0f32)
+        .padding_xy(pad, 0.0f32).border_radius(k.shape.item)
+    if sub { style = style.margin_left(half(24.0f32 * k.scale)) }
+    let label = if item.badge.is_empty() { item.label.clone() } else { "${item.label}, ${item.badge}" }
+    let v = zrowui_ui.row<SidebarMsg>(style, move cells).with_key(item.id).with_test_id("$id-${item.id}").with_role("link").with_ax_label(label)
+        .with_state(.Selected, lit).with_transition(spring(.Moderate).only(zrowui_engine.MOTION_OPACITY))
+    if open is .Some(on) { v = v.with_role("button").with_state(.Expanded, on) }
+    if sub { v = v.with_enter(zrowui_engine.EnterMotion.fade()).with_exit(exit_for(.Fast)) }
+    if rail { v = v.tooltip(item.label, zrowui_ui.AnchoredPlacement.right()) }
+    v
+}
+
+fn sidebar_glide(k: Kit, id: str, r: ItemRect, fill: zrowui_core_tree.Color, tier: SpringTier) -> zrowui_ui.View<SidebarMsg> {
+    zrowui_ui.box_view<SidebarMsg>(zrowui_ui.Style.new().position(.Absolute).left(r.x).top(r.y).size(r.width, r.height).border_radius(k.shape.item)
+        .background_color(fill).pointer_events(.None), []).with_key(id).with_test_id(id)
+        .with_transition(spring(tier).only(zrowui_engine.MOTION_LAYOUT | zrowui_engine.MOTION_OPACITY)).with_enter(zrowui_engine.EnterMotion.fade()).with_exit(exit_for(.Fast))
+}
+
+fn sidebar_list(k: Kit, id: str, p: SidebarProps, s: SidebarNav, h: FluidHover, rail: bool, send: fn(move FluidHoverMsg) -> SidebarMsg) -> zrowui_ui.View<SidebarMsg> {
+    let rows = s.rows(p.items, rail)
+    let count = rows.len().to_u32()
+    let lit = s.lit(p.items, rows)
+    let kids: Vec<zrowui_ui.View<SidebarMsg>> = []
+    if lit is .Some(i) { if h.rect_of(i) is .Some(r) { kids.push(sidebar_glide(k, "$id-active", r, k.theme.active, .Moderate)) } }
+    if h.active is .Some(i) {
+        if h.rect_of(i) is .Some(r) { if lit != .Some(i) || h.owner is .Keyboard {
+            let fill = sidebar_glide(k, "$id-light-${h.session}", r, k.theme.hover, .Fast)
+            if h.owner is .Keyboard { fill = fill.merge_style(zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus)) }
+            kids.push(move fill)
+        } }
+    }
+    let group = ""
+    let under = ""
+    for n in 0u64..rows.len() {
+        let item = p.items[rows[n]].clone()
+        if item.group != group {
+            group = item.group.clone()
+            let top = half((if n == 0u64 { 4.0f32 } else { 14.0f32 }) * k.scale)
+            let words: Vec<zrowui_ui.View<SidebarMsg>> = []
+            if !rail { words.push(sidebar_word<SidebarMsg>(zrowui_ui.text<SidebarMsg>(group, text_style(k, .Caption, k.theme.muted_foreground).no_wrap()), "words")) }
+            // The room of the heading stays, so that no icon moves.
+            kids.push(zrowui_ui.box_view<SidebarMsg>(zrowui_ui.Style.new().height(top + k.size.pair(.Caption).line_height + half(4.0f32 * k.scale)).flex_shrink(0.0f32)
+                .padding_tblr(top, 0.0f32, half(4.0f32 * k.scale), half(8.0f32 * k.scale)), move words).with_key("group-$group"))
+        }
+        let open: Option<bool> = if sidebar_has_children(p.items, item.id) { .Some(s.is_open(item.id)) } else { .None }
+        let row = sidebar_row(k, id, item, lit == .Some(n.to_u32()), open, rail)
+        if !item.parent.is_empty() {
+            // One line down the side of the rows under an item, across their gaps.
+            let first = item.parent != under
+            under = item.parent.clone()
+            row = row.child(zrowui_ui.box_view<SidebarMsg>(zrowui_ui.Style.new().position(.Absolute).left(-half(8.5f32 * k.scale)).width(1.0f32)
+                .top(if first { 0.0f32 } else { -2.0f32 }).bottom(0.0f32).background_color(k.theme.border).pointer_events(.None), []))
+        }
+        kids.push(row.on_layout(send(.Measure(n.to_u32(), count))).keep_in_view(h.owner is .Keyboard && h.is_active(n.to_u32())))
+    }
+    zrowui_ui.col<SidebarMsg>(zrowui_ui.Style.new().gap(2.0f32).cursor(.Pointer).flex_shrink(0.0f32), move kids).with_test_id("$id-list").with_ax_label("Pages")
+        .on_hover(send(.Point(FluidHit {}))).on_pointer_move(send(.Point(FluidHit {}))).on_hover_end(send(.Leave))
+        .on_focus(send(.Focus)).on_blur(send(.Blur)).on_key("ArrowDown", send(.Next)).on_key("ArrowUp", send(.Previous))
+        .on_key("Home", send(.First)).on_key("End", send(.Last)).on_key("ArrowRight", .Fold(true)).on_key("ArrowLeft", .Fold(false))
+        .on_click(send(.Press(FluidHit {}))).when(.FocusVisible, zrowui_ui.Style.new().outline(0.0f32, 0.0f32, k.theme.focus))
+}
+
+fn sidebar_tile(k: Kit, name: str, round: bool) -> zrowui_ui.View<MenuAction> {
+    let edge = half(20.0f32 * k.scale)
+    let letter = if name.is_empty() || name.byte(0u64) >= 128u8 { "" } else { name[0u64..1u64].clone() }
+    zrowui_ui.col<MenuAction>(zrowui_ui.Style.new().size(edge, edge).flex_shrink(0.0f32).align_items(.Center).justify_content(.Center)
+        .border_radius(if round { edge * 0.5f32 } else { half(std.f32.min(k.shape.item, 6.0f32) * k.scale) })
+        .background_color(if round { attachment_fill(k.theme.dark) } else { k.theme.accent }), [
+        zrowui_ui.text<MenuAction>(letter, text_style(k, .Micro, if round { k.theme.foreground } else { k.theme.accent_text }).font_weight(600u16)),
+    ])
+}
+
+fn sidebar_menu_button(k: Kit, id: str, name: str, detail: str, round: bool, rail: bool, items: Vec<MenuItem>, state: MenuState) -> zrowui_ui.View<MenuAction> {
+    let pad = half(6.0f32 * k.scale)
+    let lines: Vec<zrowui_ui.View<MenuAction>> = [
+        zrowui_ui.text<MenuAction>(name, text_style(k, .Body, k.theme.foreground).font_weight(if round { 400u16 } else { 600u16 }).no_wrap().ellipsis().min_width(0.0f32)),
+    ]
+    if !detail.is_empty() { lines.push(zrowui_ui.text<MenuAction>(detail, text_style(k, .Caption, k.theme.muted_foreground).no_wrap().ellipsis().min_width(0.0f32))) }
+    let press: MenuAction = if state.open { .Close } else { .Open(.First) }
+    let cells: Vec<zrowui_ui.View<MenuAction>> = [sidebar_tile(k, name, round).with_key("tile")]
+    if !rail {
+        cells.push(sidebar_word<MenuAction>(zrowui_ui.col<MenuAction>(zrowui_ui.Style.new().min_width(0.0f32).flex_grow(1.0f32).flex_basis(0.0f32), move lines), "words"))
+        cells.push(sidebar_word<MenuAction>(icon<MenuAction>(.ChevronsUpDown, half(14.0f32 * k.scale), k.theme.muted_foreground), "chevron"))
+    }
+    let trigger = zrowui_ui.row<MenuAction>(zrowui_ui.Style.new().height(half((if detail.is_empty() { 36.0f32 } else { 44.0f32 }) * k.scale)).align_items(.Center).gap(pad + 2.0f32)
+        .padding_xy(pad, 0.0f32).border_radius(k.shape.item).cursor(.Pointer).flex_shrink(0.0f32).hover_bg(k.theme.hover).press_bg(k.theme.active)
+        .background_color(if state.open { k.theme.active } else { zrowui_ui.transparent() }), move cells).with_ax_role(zrowui_core_ax.role_id_from_name("menuButton").to_u16()).with_ax_label(name).with_state(.Expanded, state.open).with_test_id(id)
+        .on_click(move press).on_key("ArrowDown", .Open(.First)).when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus)).with_transition(tween(.Fast))
+    if rail && !state.open { trigger = trigger.tooltip(name, zrowui_ui.AnchoredPlacement.right()) }
+    let kids: Vec<zrowui_ui.View<MenuAction>> = [move trigger]
+    if state.open {
+        let at = if round { zrowui_ui.AnchoredPlacement.above() } else { zrowui_ui.AnchoredPlacement.below() }
+        let p = MenuProps.new("$id-menu", name, items.clone(), state)
+        kids.push(popup<MenuAction>(k, PopupProps.new(id, true).with_width(216.0f32).with_placement(at.offset(6.0f32)), menu_body(k.above(2u32), p, .Popup), .Close))
+    }
+    zrowui_ui.col<MenuAction>(zrowui_ui.Style.new().flex_shrink(0.0f32), move kids)
+}
+
+fn sidebar_column(k: Kit, id: str, p: SidebarProps, s: SidebarNav, h: FluidHover, rail: bool, scrolls: bool, send: fn(move FluidHoverMsg) -> SidebarMsg) -> zrowui_ui.View<SidebarMsg> {
+    let pad = half(8.0f32 * k.scale)
+    let kids: Vec<zrowui_ui.View<SidebarMsg>> = []
+    if !p.workspaces.is_empty() {
+        let name = p.workspaces[0u64].label.clone()
+        for w in p.workspaces { if w.id == s.workspace { name = w.label.clone() } }
+        let items = [w.clone().with_checked(w.id == s.workspace) for w in p.workspaces]
+        kids.push(sidebar_menu_button(k, "$id-workspace", name, "", false, rail, items, s.switcher).map(sidebar_switch_msg)
+            .merge_style(zrowui_ui.Style.new().margin_left(pad).margin_right(pad)))
+    }
+    let list = sidebar_list(k, id, p, s, h, rail, send)
+    let inset = zrowui_ui.Style.new().flex_grow(1.0f32).padding_xy(pad, half(4.0f32 * k.scale))
+    kids.push(if scrolls {
+        scroll_area<SidebarMsg>(k, ScrollAreaProps { fades: true, fade_reach: 16.0f32 * k.scale }, inset.flex_basis(0.0f32), [move list]).with_focusable(false)
+    } else { zrowui_ui.col<SidebarMsg>(inset.flex_shrink(0.0f32), [move list]) })
+    if !p.user.is_empty() {
+        kids.push(sidebar_menu_button(k, "$id-user", p.user, p.user_detail, true, rail, p.user_items, s.user).map(sidebar_user_msg)
+            .merge_style(zrowui_ui.Style.new().margin_left(pad).margin_right(pad)))
+    }
+    zrowui_ui.col<SidebarMsg>(zrowui_ui.Style.new().flex_grow(1.0f32).min_height(0.0f32).min_width(0.0f32).gap(half(4.0f32 * k.scale)).padding_xy(0.0f32, pad), move kids)
+}
+
+/// The sidebar itself. It wants a height from the row it stands in. In a narrow `sidebar_frame` it steps aside for the drawer.
+pub fn sidebar_nav<Msg>(k: Kit, p: SidebarProps, s: SidebarNav, send: fn(move SidebarMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let rail = half(48.0f32 * k.scale)
+    let width = if s.collapsed { rail } else { half(p.width * k.scale) }
+    zrowui_ui.col<SidebarMsg>(zrowui_ui.Style.new().width(width).flex_shrink(0.0f32).clip(true).min_height(0.0f32), [sidebar_column(k, p.id, p, s, s.hover, s.collapsed, true, sidebar_hover_msg)])
+        .with_test_id(p.id).with_role("navigation").with_transition(spring(.Slow).only(zrowui_engine.MOTION_LAYOUT)).map(send)
+}
+
+/// Collapses the sidebar, or opens the drawer where there is no room for one. Put it at the start of the content's header.
+pub fn sidebar_trigger<Msg>(k: Kit, p: SidebarProps, s: SidebarNav, send: fn(move SidebarMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let small = k.with_size(.Compact)
+    zrowui_ui.row<SidebarMsg>(zrowui_ui.Style.new().flex_shrink(0.0f32), [
+        icon_button<SidebarMsg>(small, if s.collapsed { "Show sidebar" } else { "Hide sidebar" }, .PanelLeft, .Default, .Collapse).with_test_id("${p.id}-collapse").hide_below(p.drawer_below),
+        icon_button<SidebarMsg>(small, "Open menu", .Menu, .Default, .Drawer(true)).with_test_id("${p.id}-open").hide_from(p.drawer_below),
+    ]).map(send)
+}
+
+/// Sidebar and content side by side in one panel, `height` high. The content comes on the raised surface.
+pub fn sidebar_frame<Msg: std.Clone>(k: Kit, p: SidebarProps, s: SidebarNav, height: f32, move content: zrowui_ui.View<Msg>, send: fn(move SidebarMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let raised = k.above(2u32)
+    let kids: Vec<zrowui_ui.View<Msg>> = [
+        sidebar_nav<Msg>(k, p, s, send).hide_below(p.drawer_below),
+        zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().width(1.0f32).flex_shrink(0.0f32).background_color(k.theme.border), []).hide_below(p.drawer_below),
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(0.0f32).min_width(0.0f32).min_height(0.0f32).background_color(raised.surface()), [move content]),
+    ]
+    if s.drawer {
+        let inner = sidebar_column(k.above(2u32), "${p.id}-drawer", p, s, s.drawer_hover, false, false, sidebar_drawer_msg).map(send)
+            // The drawer pads by 16; the rows bring 8 of their own.
+            .merge_style(zrowui_ui.Style.new().margin_left(-8.0f32).margin_right(-8.0f32).margin_top(-8.0f32).margin_bottom(-8.0f32))
+        kids.push(mobile_drawer<Msg>(k, DrawerProps.new("${p.id}-panel"), move inner, send(.Drawer(false))))
+    }
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().width_pct(100.0f32).height(height).clip(true).min_width(0.0f32).flex_shrink(0.0f32).border_radius(k.shape.container)
+        .border(1.0f32, k.theme.border).background_color(k.surface()), move kids).container().with_test_id("${p.id}-frame")
+}

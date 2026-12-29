@@ -1,0 +1,70 @@
+namespace zrowui_fluidkit
+
+fn kbd_alnum(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+pub fn is_symbol_key(key: str) -> bool {
+    for i in 0u64..key.len() { if kbd_alnum(key.byte(i)) { return false } }
+    true
+}
+
+/// A mixed chord needs the same sans glyphs as a standalone modifier.
+pub fn is_mono_key(key: str) -> bool {
+    let space = true
+    for i in 0u64..key.len() {
+        let b = key.byte(i)
+        if !kbd_alnum(b) && (space || b != 32u8) { return false }
+        space = b == 32u8
+    }
+    !space
+}
+
+@derive(Copy, Eq, Show)
+pub enum KbdTone { Filled, Plain, Inverted }
+
+pub fn kbd<Msg>(k: Kit, key: str, tone: KbdTone) -> zrowui_ui.View<Msg> {
+    let ink = match tone { .Filled => mix(k.theme.muted_foreground, k.theme.foreground, 0.2f32), .Plain => k.theme.muted_foreground, .Inverted => k.theme.accent_text }
+    let h = half(18.0f32 * k.scale)
+    let bed = zrowui_ui.Style.new().height(h).min_width(h).flex_shrink(0.0f32).align_self(.Center)
+        .align_items(.Center).justify_content(.Center).padding_xy(half(4.0f32 * k.scale), 0.0f32).border_radius(half(2.0f32 * k.scale))
+    if tone != .Plain { bed = bed.background_color(if tone == .Inverted { alpha_f(ink, 0.15f32) } else { alpha_f(k.theme.foreground, 0.08f32) }) }
+    let face = text_style(k, .Micro, ink).no_wrap()
+    if is_mono_key(key) { face = face.mono() }
+    zrowui_ui.box_view<Msg>(bed, [zrowui_ui.text<Msg>(key, face)])
+}
+
+fn shortcut_cap(token: str, mac: bool) -> str {
+    match token {
+        "mod" | "Mod" => if mac { "⌘" } else { "Ctrl" },
+        "cmd" | "Cmd" | "meta" | "Meta" => if mac { "⌘" } else { "Win" },
+        "ctrl" | "Ctrl" => if mac { "⌃" } else { "Ctrl" },
+        "alt" | "Alt" => if mac { "⌥" } else { "Alt" },
+        "shift" | "Shift" => if mac { "⇧" } else { "Shift" },
+        "enter" | "Enter" => if mac { "↵" } else { "Enter" },
+        "backspace" | "Backspace" => if mac { "⌫" } else { "Backspace" },
+        "tab" | "Tab" => if mac { "⇥" } else { "Tab" },
+        "esc" | "Escape" => "Esc",
+        "space" | "Space" => "Space",
+        "up" | "ArrowUp" => "↑",
+        "down" | "ArrowDown" => "↓",
+        "left" | "ArrowLeft" => "←",
+        "right" | "ArrowRight" => "→",
+        _ => if token.len() == 1u64 && token.byte(0u64) >= 97u8 && token.byte(0u64) <= 122u8 { token.upper() } else { token.clone() },
+    }
+}
+
+/// The caps of "mod+shift+p": ⌘ ⇧ P on a Mac, Ctrl Shift P elsewhere. A trailing "+" is the key itself.
+pub fn shortcut_caps(combo: str, mac: bool) -> Vec<str> {
+    let caps: Vec<str> = []
+    let plus = combo.ends_with("++") || combo == "+"
+    for token in combo.split("+") { if !token.is_empty() { caps.push(shortcut_cap(token, mac)) } }
+    if plus { caps.push("+") }
+    caps
+}
+
+pub fn key_caps<Msg>(k: Kit, keys: Vec<str>, inverted: bool) -> zrowui_ui.View<Msg> {
+    let tone: KbdTone = if inverted { .Inverted } else { .Filled }
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).flex_shrink(0.0f32).gap(half(2.0f32 * k.scale)),
+        [kbd<Msg>(k, key, tone) for key in keys]).with_role("group").with_ax_label(std.text.join(keys, "+"))
+}

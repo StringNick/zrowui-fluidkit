@@ -1,0 +1,112 @@
+namespace fluid_app
+
+/// What to draw without a window. `--shots DIR` saves every page and tries the controls, `--look DIR` saves and audits every page at its whole length,
+/// `--motion DIR` films. `--phone`, `--width N`, `--height N`, `--dark`, `--compact`, `--pill`, `--sharp`, `--zoom N` and `--reduced` say how,
+/// `--where id` prints where a control stands, `--only Name` one page, and `--press id` what is clicked on it first, as often as needed.
+struct LookArgs {
+    dir: str = ""
+    film: bool = false
+    audit: bool = false
+    w: u32 = 1200u32
+    h: u32 = 820u32
+    dark: bool = false
+    compact: bool = false
+    shape: zrowui_fluidkit.ShapeVariant = .Rounded
+    zoom: u32 = 100u32
+    reduced: bool = false
+    only: str = ""
+    presses: Vec<str> = []
+    places: Vec<str> = []
+}
+
+fn LookArgs.read(args: Vec<str>) -> Option<LookArgs> {
+    let a = LookArgs {}
+    if args.contains("--phone") { a.w = 390u32; a.h = 844u32 }
+    // What stands below the window cannot be judged, so an audit takes a window as long as the longest page.
+    if args.contains("--look") { a.h = 5200u32 }
+    a.dark = args.contains("--dark")
+    a.compact = args.contains("--compact")
+    a.reduced = args.contains("--reduced")
+    if args.contains("--pill") { a.shape = .Pill }
+    if args.contains("--sharp") { a.shape = .Sharp }
+    let flags: Vec<str> = ["--shots", "--look", "--motion", "--only", "--press", "--width", "--height", "--zoom", "--where"]
+    for i in 0u64..args.len() {
+        let flag = args[i]
+        if !flags.contains(flag) { continue }
+        let .Some(value) = args.get_cloned(i + 1u64) else { return .None }
+        if flag == "--only" { a.only = value } else if flag == "--press" { a.presses.push(value) } else if flag == "--where" { a.places.push(value) }
+        else if flag == "--width" || flag == "--height" || flag == "--zoom" {
+            let n = (std.num.parse_u64(value) catch { _ => return .None }).to_u32()
+            if flag == "--width" { a.w = n } else if flag == "--height" { a.h = n } else { a.zoom = std.num.clamp(n, 80u32, 150u32) }
+        } else { a.dir = value; a.audit = flag == "--look"; a.film = flag == "--motion" }
+    }
+    .Some(a)
+}
+
+fn LookArgs.state(a: LookArgs) -> fluid_gallery.State {
+    let s = fluid_gallery.State.new()
+    s.dark = a.dark
+    s.compact = a.compact
+    s.shape = a.shape
+    s.zoom = a.zoom
+    s.reduced = a.reduced
+    s
+}
+
+/// The words of a node and the test id of the nearest view that has one.
+fn place(session: zrowui_ui.AppSession<fluid_gallery.Msg>, index: u32) -> str {
+    let tree = session.engine.ctx.tree
+    let words = ""
+    let at = index
+    let slot = tree.nodes[at.to_u64()].text_slot
+    if slot != zrowui_core_wire.NONE_INDEX { words = std.text.from_utf8_slice(tree.texts[slot.to_u64()].bytes.view_of()) catch { _ => "" } }
+    for _ in 0u32..64u32 {
+        let sem = tree.nodes[at.to_u64()].sem_slot
+        if sem != zrowui_core_wire.NONE_INDEX && !session.engine.sem_blocks[sem.to_u64()].test_id.is_empty() {
+            return "'$words' in ${session.engine.sem_blocks[sem.to_u64()].test_id}"
+        }
+        at = tree.nodes[at.to_u64()].parent
+        if at == zrowui_core_wire.NONE_INDEX { break }
+    }
+    "'$words'"
+}
+
+/// Every page, or the one asked for, with what can be found wrong by looking: text that cannot be read or is cut, controls without a name,
+/// targets on top of each other or without room.
+fn run_look(move cfg: zrowui_ui.AppConfig, a: LookArgs) -> u8 needs { zrowui_ui.Headless, std.sys.Host } {
+    std.sys.Fs.make_dir_all(a.dir) catch { _ => return 1u8 }
+    let errors = 0u32
+    let warnings = 0u32
+    let cuts = 0u64
+    let seen = 0u32
+    for page in fluid_gallery.pages() {
+        if !a.only.is_empty() && "$page" != "Page.${a.only}" { continue }
+        let session = zrowui_ui.AppSession.new<fluid_gallery.Msg>(cfg.clone()) catch { _ => return 2u8 }
+        defer session.close()
+        session.set_time_ms(0u64)
+        let state = a.state()
+        state.page = page
+        if !render(mut session, mut state) { std.sys.Stdio.eprintln("Render failed: $page"); return 4u8 }
+        for id in a.presses { if !press(mut session, mut state, id) { return 6u8 } }
+        for id in a.places {
+            if session.box_of_test_id(id) is .Some(b) { std.sys.Stdio.eprintln("  $id: x ${b[0]}, y ${b[1]}, ${b[2]} x ${b[3]}") }
+            else { std.sys.Stdio.eprintln("  $id: not here") }
+        }
+        let rep = zrowui_ai_harness.audit_scene(session.engine, session.win, a.w.to_f32(), a.h.to_f32())
+        errors += rep.error_count
+        warnings += rep.warn_count
+        for issue in rep.issues {
+            let numbers = if issue.kind == .WcagContrast { " (${issue.value} of ${issue.threshold})" } else { "" }
+            let other = if issue.has_other { " and ${place(session, issue.other_index)}" } else { "" }
+            std.sys.Stdio.eprintln("  ${page.title()}: ${issue.message}$numbers: ${place(session, issue.node_index)}$other")
+        }
+        // The gallery shows one long name cut on purpose.
+        let cut = session.cut_texts().filter { words => words != "Quarterly interview schedule by region" }
+        cuts += cut.len()
+        if !cut.is_empty() { std.sys.Stdio.eprintln("  ${page.title()}: cut text $cut") }
+        session.save_png("${a.dir}/$page.png") catch { _ => return 5u8 }
+        seen += 1u32
+    }
+    std.sys.Stdio.eprintln("Looked at $seen pages, ${a.w}x${a.h}: $errors errors, $warnings warnings, $cuts cut texts")
+    if errors > 0u32 || cuts > 0u64 || seen == 0u32 { 10u8 } else { 0u8 }
+}

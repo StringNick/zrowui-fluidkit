@@ -1,0 +1,57 @@
+namespace zrowui_fluidkit
+
+test "queue handoff delivers one-shot arrival only to the matching id" {
+    let h = QueueHandoff.new()
+    assert !h.has_pending()
+    let arrival = QueueArrival.new(12.0f32, 40.0f32, 280.0f32, 48.0f32, 12.0f32)
+    h.put("msg-7", arrival)
+    assert h.has_pending()
+    assert h.pending_key() == "msg-7"
+    assert h.take("msg-8").is_none()
+    assert h.has_pending()
+    let taken = h.take("msg-7")
+    assert taken == .Some(arrival)
+    assert !h.has_pending()
+    assert h.take("msg-7").is_none()
+}
+
+test "queue handoff clear drops pending geometry" {
+    let h = QueueHandoff.new()
+    h.put("msg-1", default_queue_arrival(Kit.light()))
+    assert h.has_pending()
+    h.clear()
+    assert !h.has_pending()
+    assert h.pending_key() == ""
+}
+
+test "handoff arrival clamps travel distance and start scale" {
+    let short = QueueArrival.new(0.0f32, 4.0f32, 180.0f32, 10.0f32, 8.0f32)
+    assert handoff_arrival_dy(short) == 18.0f32
+    assert handoff_arrival_scale(short) == 0.90f32
+
+    let tall = QueueArrival.new(0.0f32, 140.0f32, 360.0f32, 80.0f32, 12.0f32)
+    assert handoff_arrival_dy(tall) == 64.0f32
+    assert handoff_arrival_scale(tall) == 0.94f32
+
+    let fallback = QueueArrival.new(0.0f32, 0.0f32, 0.0f32, 40.0f32, 10.0f32)
+    assert handoff_arrival_dy(fallback) == 30.0f32
+    assert handoff_arrival_scale(fallback) == 0.94f32
+}
+
+test "chat message file classifies media types and falls back for blank labels" {
+    let img = ChatMessageFile.new("f1", "frame.png", "image/png").with_size_label("1.2 MB")
+    assert img.kind == .Image
+    assert img.size_label == "1.2 MB"
+    assert file_name(img) == "frame.png"
+    assert file_key(img) == "f1"
+
+    let pdf = ChatMessageFile.new("", "spec.pdf", "application/pdf")
+    assert pdf.kind == .Pdf
+    assert file_key(pdf) == "spec.pdf"
+
+    let blank = ChatMessageFile.new("f3", "", "text/plain")
+    assert blank.kind == .Document
+    assert file_name(blank) == "Attachment"
+    assert chat_role_label(.User) == "User message"
+    assert chat_role_label(.Assistant) == "Assistant message"
+}

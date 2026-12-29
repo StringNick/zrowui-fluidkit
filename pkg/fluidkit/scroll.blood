@@ -1,0 +1,48 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum ScrollAxes { X, Y, Both }
+
+@derive(Copy, Eq, Show, Default)
+pub struct ScrollAreaProps {
+    pub axes: ScrollAxes = .Y
+    pub fades: bool = false
+    pub fade_reach: f32 = 48.0f32
+    pub bars: bool = true
+    pub follow_end: bool = false
+}
+
+pub fn scroll_area<Msg>(
+    k: Kit, p: ScrollAreaProps, style: zrowui_ui.Style, move children: Vec<zrowui_ui.View<Msg>>,
+) -> zrowui_ui.View<Msg> {
+    let bars = zrowui_ui.ScrollbarLook {
+        color: .Some(k.theme.scrollbar),
+        hover_color: .Some(k.theme.scrollbar_hover),
+        drag_color: .Some(k.theme.scrollbar_active),
+        visibility: if p.bars { .HoverOrScrolling } else { .Hidden },
+    }
+    let box_style = zrowui_ui.Style.merge(zrowui_ui.Style.new().min_width(0.0f32).min_height(0.0f32), style).scrollbar(bars)
+    if p.fades && p.fade_reach > 0.0f32 {
+        let r = p.fade_reach
+        box_style = box_style.edge_fade(match p.axes {
+            .X => zrowui_core_tree.EdgeFade.x(r),
+            .Y => zrowui_core_tree.EdgeFade.y(r),
+            .Both => zrowui_core_tree.EdgeFade { start: r, end: r, top: r, bottom: r },
+        })
+    }
+    let area = match p.axes {
+        .Y => zrowui_ui.scroll_area<Msg>(box_style, move children),
+        .X => zrowui_ui.scroll_area_x<Msg>(box_style, move children),
+        .Both => zrowui_ui.scroll_area_xy<Msg>(box_style, move children),
+    }
+    if p.follow_end { area = area.follow_end() }
+    area.with_focusable(true).when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, -1.0f32, k.theme.focus))
+}
+
+/// Place at the top of a scroller and supply its `on_scroll` offset.
+pub fn scroll_divider<Msg>(k: Kit, offset_y: f32) -> zrowui_ui.View<Msg> {
+    let style = zrowui_ui.Style.new().position(.Sticky).top(0.0f32).height(1.0f32).margin_top(-1.0f32)
+        .flex_shrink(0.0f32).pointer_events(.None).z_index(1i32).background_color(k.theme.border)
+        .opacity(std.f32.clamp(offset_y / 8.0f32, 0.0f32, 1.0f32))
+    zrowui_ui.box_view<Msg>(style, [])
+}

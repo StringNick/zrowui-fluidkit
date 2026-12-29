@@ -1,0 +1,149 @@
+namespace zrowui_fluidkit
+
+test "sorting is numeric and filtered select all spans pages" {
+    let t = DataTable.new([TableColumn.new("n", "Hours").with_sort()], [
+        DataRow.new("a", [.Number(12.0f64)]), DataRow.new("b", [.Number(2.0f64)]), DataRow.new("c", [.Empty])
+    ])
+    let ev = zrowui_ui.UiEvent.empty()
+    t.page_size = 1u64
+    update_data_table(mut t, .Filter(0u64,.Number(.Some(2.0f64),.None)),ev)
+    update_data_table(mut t, .Sort(0u64),ev)
+    assert t.project().rows[0] == 1u64
+    update_data_table(mut t, .All,ev)
+    update_data_table(mut t, .Page(1u64),ev)
+    assert t.project().rows[0] == 0u64
+    assert t.selected.contains("a") && t.selected.contains("b") && !t.selected.contains("c")
+}
+
+test "reordering keeps selected records together and saved views restore search" {
+    let t = DataTable.new([TableColumn.new("title","Title")], [
+        DataRow.new("a", [.Text("Map")]), DataRow.new("b", [.Text("Notes")]), DataRow.new("c", [.Text("Guide")])
+    ])
+    let ev = zrowui_ui.UiEvent.empty()
+    update_data_table(mut t,.Select("c"),ev)
+    update_data_table(mut t,.Select("a"),ev)
+    update_data_table(mut t,.MoveRow("a",true),ev)
+    assert t.rows[0].id == "b" && t.rows[1].id == "a" && t.rows[2].id == "c"
+    t.view.search = "map"
+    assert t.save_view("Maps")
+    update_data_table(mut t,.ClearFilters,ev)
+    update_data_table(mut t,.Restore(0u64),ev)
+    assert t.project().roots == 1u64 && t.project().rows[0] == 1u64
+}
+
+test "invalid drafts do not replace typed dates or numbers" {
+    assert data_edit_value(.Date,"2024-02-29").is_some()
+    assert data_edit_value(.Date,"2025-02-29").is_none()
+    assert data_edit_value(.Number,"four").is_none()
+    assert data_edit_value(.Number,"4.5").is_some()
+}
+
+test "filtered Alt+ArrowDown skips hidden rows and leaves hidden selections in place" {
+    let t = DataTable.new([TableColumn.new("title","Title")], [
+        DataRow.new("a", [.Text("Map A")]), DataRow.new("b", [.Text("Notes")]),
+        DataRow.new("c", [.Text("Map C")]), DataRow.new("d", [.Text("Map D")])
+    ])
+    let ev = zrowui_ui.UiEvent.empty()
+    update_data_table(mut t,.Select("a"),ev)
+    update_data_table(mut t,.Select("b"),ev)
+    update_data_table(mut t,.Select("d"),ev)
+    t.page_size = 2u64
+    t.view.search = "map"
+    update_data_table(mut t,.MoveRow("a",true),ev)
+    assert t.rows[0].id == "c" && t.rows[2].id == "a"
+    assert t.rows[1].id == "b" && t.rows[3].id == "d"
+    assert t.selected.contains("b") && t.selected.contains("d")
+    update_data_table(mut t,.MoveRow("a",true),ev)
+    assert t.rows[2].id == "a" && t.rows[3].id == "d"
+    ev.drag_data = "a"
+    ev.box_h = 36.0f32
+    ev.local_y = 4.0f32
+    update_data_table(mut t,.DropRow("c"),ev)
+    assert t.rows[0].id == "a" && t.rows[1].id == "b" && t.rows[2].id == "c"
+}
+
+test "filtering away the last child does not enable tree reorder" {
+    let t = DataTable.new([TableColumn.new("title","Title")], [
+        DataRow.new("a", [.Text("Map A")]), DataRow.new("b", [.Text("Notes")]).with_depth(1u64),
+        DataRow.new("c", [.Text("Map C")])
+    ])
+    t.view.search = "map"
+    assert !t.can_reorder()
+    update_data_table(mut t,.MoveRow("a",true),zrowui_ui.UiEvent.empty())
+    assert t.rows[0].id == "a"
+}
+
+test "view names reject blank and duplicate labels with distinct feedback" {
+    let t = DataTable.new([], [])
+    assert !t.save_view("  ")
+    assert t.save_view("Maps")
+    assert !t.save_view(" MAPS ")
+    assert !t.view_name_error(" ").is_empty() && !t.view_name_error("maps").is_empty()
+    assert t.view_name_error(" ") != t.view_name_error("maps")
+    assert t.view_name_error("Prints").is_empty()
+}
+
+test "first editable column respects column order and hidden columns" {
+    let t = DataTable.new([
+        TableColumn.new("id", "ID"),
+        TableColumn.new("title", "Title").with_editor(.Text),
+        TableColumn.new("due", "Due").with_editor(.Date),
+        TableColumn.new("tags", "Tags").with_editor(.Tags)
+    ], [])
+    assert t.first_editable_column() == .Some(1u64)
+    assert t.editor_placeholder(2u64) == "YYYY-MM-DD"
+    assert t.editor_placeholder(3u64) == "tag1, tag2"
+    let ev = zrowui_ui.UiEvent.empty()
+    update_data_table(mut t, .Hide(1u64), ev)
+    assert t.first_editable_column() == .Some(2u64)
+    update_data_table(mut t, .Hide(2u64), ev)
+    update_data_table(mut t, .Hide(3u64), ev)
+    assert t.first_editable_column().is_none()
+}
+
+test "active filter count and saved view matching track view changes" {
+    let t = DataTable.new([
+        TableColumn.new("title", "Title").with_sort().with_editor(.Text),
+        TableColumn.new("stage", "Stage").with_sort().with_editor(.Select(["Planned", "Active"]))
+    ], [
+        DataRow.new("a", [.Text("Signs"), .Text("Active")]),
+        DataRow.new("b", [.Text("Prints"), .Text("Planned")])
+    ])
+    assert !t.has_active_filters() && t.active_filter_count() == 0u64
+    assert t.save_view("All")
+    assert t.is_view_active(0u64)
+    let ev = zrowui_ui.UiEvent.empty()
+    ev.value = "   "
+    update_data_table(mut t, .Search, ev)
+    assert !t.has_active_filters() && t.active_filter_count() == 0u64
+    ev.value = "Active"
+    update_data_table(mut t, .FilterText(1u64), ev)
+    assert t.has_active_filters() && t.active_filter_count() == 1u64
+    assert data_filter_text(t.view.filters[1]) == "Active"
+    assert !t.is_view_active(0u64)
+    assert t.save_view("Active")
+    assert t.is_view_active(1u64)
+    ev.value = "sig"
+    update_data_table(mut t, .Search, ev)
+    assert t.active_filter_count() == 2u64
+    assert !t.is_view_active(1u64)
+    update_data_table(mut t, .ClearFilters, ev)
+    assert t.active_filter_count() == 0u64 && !t.has_active_filters()
+}
+
+test "expand closes editing while preserving highlight and clear selection resets anchor" {
+    let t = DataTable.new([TableColumn.new("title", "Title").with_editor(.Text)], [
+        DataRow.new("p", [.Text("Parent")]),
+        DataRow.new("c", [.Text("Child")]).with_depth(1u64)
+    ])
+    let ev = zrowui_ui.UiEvent.empty()
+    update_data_table(mut t, .Select("p"), ev)
+    assert t.selected.contains("p") && t.anchor == "p"
+    update_data_table(mut t, .Edit("p", 0u64), ev)
+    update_data_table(mut t, .Highlight("p"), ev)
+    assert t.editing.is_some() && t.highlight == "p"
+    update_data_table(mut t, .Expand("p"), ev)
+    assert t.expanded.contains("p") && t.editing.is_none() && t.highlight == "p"
+    update_data_table(mut t, .ClearSelection, ev)
+    assert t.selected.is_empty() && t.anchor.is_empty()
+}

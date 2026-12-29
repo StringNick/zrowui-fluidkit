@@ -1,0 +1,208 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum ButtonVariant { Primary, Secondary, Tertiary, Ghost, Destructive }
+
+@derive(Copy, Eq, Show)
+pub enum IconButtonSize { Xs, Default, Sm }
+
+pub struct ButtonProps {
+    pub label: str
+    pub variant: ButtonVariant
+    pub icon: Option<IconName>
+    pub icon_end: Option<IconName>
+    pub shortcut: Vec<str>
+    pub tooltip: str
+    pub disabled: bool
+    pub loading: bool
+    pub active: bool
+    pub full_width: bool
+    pub ink: Option<zrowui_core_tree.Color>
+}
+
+pub fn ButtonProps.new(label: str) -> ButtonProps {
+    ButtonProps { label: label.clone(), variant: .Primary, icon: .None, icon_end: .None, shortcut: [],
+        tooltip: "", disabled: false, loading: false, active: false, full_width: false, ink: .None }
+}
+
+pub fn ButtonProps.with_variant(move p: ButtonProps, v: ButtonVariant) -> ButtonProps { p.variant = v; p }
+pub fn ButtonProps.with_disabled(move p: ButtonProps, on: bool) -> ButtonProps { p.disabled = on; p }
+/// The label keeps its width under the spinner, so the button does not move while it works.
+pub fn ButtonProps.with_loading(move p: ButtonProps, on: bool) -> ButtonProps { p.loading = on; p }
+/// Holds the pressed colours, for a button whose popup is open.
+pub fn ButtonProps.with_active(move p: ButtonProps, on: bool) -> ButtonProps { p.active = on; p }
+pub fn ButtonProps.with_icon(move p: ButtonProps, name: IconName) -> ButtonProps { p.icon = .Some(name); p }
+pub fn ButtonProps.with_icon_end(move p: ButtonProps, name: IconName) -> ButtonProps { p.icon_end = .Some(name); p }
+pub fn ButtonProps.with_shortcut(move p: ButtonProps, move keys: Vec<str>) -> ButtonProps { p.shortcut = move keys; p }
+pub fn ButtonProps.with_tooltip(move p: ButtonProps, label: str) -> ButtonProps { p.tooltip = label.clone(); p }
+pub fn ButtonProps.with_full_width(move p: ButtonProps, on: bool) -> ButtonProps { p.full_width = on; p }
+/// One ink for every state, such as a ghost action that must not look muted.
+pub fn ButtonProps.with_ink(move p: ButtonProps, ink: zrowui_core_tree.Color) -> ButtonProps { p.ink = .Some(ink); p }
+
+pub fn button<Msg: std.Clone>(k: Kit, p: ButtonProps, msg: Msg) -> zrowui_ui.View<Msg> {
+    button_view<Msg>(k, p, msg, p.label.is_empty() && p.icon.is_some(), k.size.control, k.size.icon)
+}
+
+pub fn icon_button<Msg: std.Clone>(k: Kit, label: str, name: IconName, size: IconButtonSize, msg: Msg) -> zrowui_ui.View<Msg> {
+    icon_button_with<Msg>(k, ButtonProps.new(label).with_icon(name).with_variant(.Ghost).with_tooltip(label), size, msg)
+}
+
+/// A square button in any variant or state. The label names it and is not drawn.
+pub fn icon_button_with<Msg: std.Clone>(k: Kit, p: ButtonProps, size: IconButtonSize, msg: Msg) -> zrowui_ui.View<Msg> {
+    let step = match size { .Xs => -1.0f32, .Default => 0.0f32, .Sm => 1.0f32 }
+    button_view<Msg>(k, p, msg, true, half((28.0f32 + 4.0f32 * step) * k.scale), k.size.icon + 2.0f32 * step * k.scale)
+}
+
+/// Controls of different heights on one centre line, wrapping when there is no room.
+/// A button alone keeps to the start of its parent, so it does not stretch in a column.
+pub fn control_row<Msg>(k: Kit, gap: f32, move controls: Vec<zrowui_ui.View<Msg>>) -> zrowui_ui.View<Msg> {
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    for v in move controls { kids.push(v.merge_style(zrowui_ui.Style.new().align_self(.Center))) }
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).flex_wrap(.Wrap).col_gap(half(gap * k.scale)).row_gap(half(std.f32.min(gap, 8.0f32) * k.scale)), move kids)
+}
+
+fn button_leave() -> zrowui_engine.Transition { zrowui_engine.Transition.bezier(180u16, 0.23f32, 1.0f32, 0.32f32, 1.0f32) }
+
+fn button_wash(k: Kit) -> zrowui_core_tree.Color { zrowui_ui.hex(if k.theme.dark { 0xf87171u32 } else { 0xef4444u32 }) }
+fn button_danger(k: Kit) -> zrowui_core_tree.Color { zrowui_ui.hex(if k.theme.dark { 0xf87171u32 } else { 0xb91c1cu32 }) }
+
+/// Both strokes stay mounted. Hover and focus of the button bring in the heavier one and the brighter ink.
+fn button_glyph<Msg>(name: IconName, px: f32, rest: zrowui_core_tree.Color, lit: zrowui_core_tree.Color, active: bool, live: bool) -> zrowui_ui.View<Msg> {
+    let layers: Vec<zrowui_ui.View<Msg>> = []
+    for bold in [false, true] {
+        let shown = zrowui_ui.Style.new().tint_color(lit).opacity(if bold { 1.0f32 } else { 0.0f32 })
+        let layer = icon_draw<Msg>(icon_key(name.key_name(), bold), icon_vector(name, if bold { ICON_STROKE_ACTIVE } else { ICON_STROKE }), px, rest)
+            .merge_style(zrowui_ui.Style.new().position(.Absolute).inset(0.0f32).opacity(if active == bold { 1.0f32 } else { 0.0f32 }))
+            .with_transition(tween(.Fast).only(zrowui_engine.MOTION_TEXT | zrowui_engine.MOTION_OPACITY))
+        if live { layer = layer.when_group("button", .Hovered, shown).when_group("button", .FocusVisible, shown) }
+        layers.push(move layer)
+    }
+    zrowui_ui.box_view<Msg>(icon_cell(px), move layers)
+}
+
+fn spinner_arcs(share: f32) -> Vec<u8> {
+    let vb = zrowui_core_anim.vector_builder_new([0.0f32, 0.0f32, 24.0f32, 24.0f32])
+    vb.icon = true
+    let r = 9.375f32
+    let sweep = 6.2831855f32 * share
+    let a4 = sweep / 4.0f32
+    let h = r * 4.0f32 / 3.0f32 * std.f32.sin(a4) / std.f32.cos(a4)
+    for turn in [0.0f32, 3.1415927f32] {
+        let a = turn - sweep * 0.5f32
+        let b = turn + sweep * 0.5f32
+        let (ax, ay) = (std.f32.cos(a), std.f32.sin(a))
+        let (bx, by) = (std.f32.cos(b), std.f32.sin(b))
+        zrowui_core_anim.vector_builder_stroke(mut vb, 0xffffffffu32, 2.25f32)
+        zrowui_core_anim.vector_builder_move_to(mut vb, 12.0f32 + r * ax, 12.0f32 + r * ay)
+        zrowui_core_anim.vector_builder_cubic_to(mut vb, 12.0f32 + r * ax - h * ay, 12.0f32 + r * ay + h * ax,
+            12.0f32 + r * bx + h * by, 12.0f32 + r * by - h * bx, 12.0f32 + r * bx, 12.0f32 + r * by)
+    }
+    zrowui_core_anim.vector_builder_finish(move vb)
+}
+
+/// Two opposite arcs that turn once a second, shrink from a quarter of the ring to dots and stretch back.
+/// The turn starts stretched, so the still frame of Reduce Motion shows a ring and not two specks.
+pub fn spinner<Msg>(px: f32, ink: zrowui_core_tree.Color) -> zrowui_ui.View<Msg> {
+    let arcs: Vec<zrowui_ui.View<Msg>> = []
+    // Every arc turns by itself: a turned glyph keeps its edges smooth, a turned box of glyphs does not.
+    for i in 0u64..6u64 {
+        let at = i.to_f32() * 0.08f32
+        let turn = zrowui_ui.Keyframes.new(1000u32).easing(.EaseInOut).repeat(.Infinite)
+        for stop in [[0.0f32, 1.0f32], [0.42f32 - at, 1.0f32], [0.5f32 - at, 0.0f32], [0.5f32 + at, 0.0f32], [0.58f32 + at, 1.0f32], [1.0f32, 1.0f32]] {
+            turn = turn.stop(zrowui_ui.KeyframeStop.at(stop[0]).opacity(if i == 0u64 { 1.0f32 } else { stop[1] }).rotate(stop[0] * 360.0f32))
+        }
+        arcs.push(icon_draw<Msg>("fk-spinner:$i", spinner_arcs(0.012f32 + i.to_f32() * 0.05f32), px, ink)
+            .merge_style(zrowui_ui.Style.new().position(.Absolute).inset(0.0f32).opacity(1.0f32)).with_keyframes(move turn))
+    }
+    zrowui_ui.box_view<Msg>(icon_cell(px), move arcs)
+}
+
+/// What has to lie on `ground` to look like `want`, for a want that is `ground` with more ink, or that covers it.
+fn button_topping(ground: zrowui_core_tree.Color, want: zrowui_core_tree.Color) -> zrowui_core_tree.Color {
+    if want == ground || want.a == 0u8 { return zrowui_ui.with_alpha(want, 0u8) }
+    if want.a == 255u8 || ground.a == 0u8 { return want }
+    let (g, w) = (ground.a.to_f32() / 255.0f32, want.a.to_f32() / 255.0f32)
+    alpha_f(want, std.f32.clamp((w - g) / (1.0f32 - g), 0.0f32, 1.0f32))
+}
+
+test "a button's two layers add up to the color it wants" {
+    let t = KitTheme.light()
+    let page = t.surface3
+    let laid = over(over(page, t.tint_hover), button_topping(t.tint_hover, t.tint))
+    let want = over(page, t.tint)
+    assert laid.r.to_i32() - want.r.to_i32() <= 1i32 && want.r.to_i32() - laid.r.to_i32() <= 1i32
+    assert button_topping(t.accent, t.accent).a == 0u8 && button_topping(zrowui_ui.transparent(), t.hover) == t.hover
+}
+
+fn button_view<Msg: std.Clone>(k: Kit, p: ButtonProps, msg: Msg, square: bool, edge: f32, glyph: f32) -> zrowui_ui.View<Msg> {
+    let t = k.theme
+    let disabled = p.disabled || p.loading
+    let clear = zrowui_ui.transparent()
+    let (rest, hover, press, base) = match p.variant {
+        .Primary => (t.accent, mix(t.accent, k.surface(), 0.1f32), mix(t.accent, k.surface(), 0.2f32), t.accent_text),
+        .Secondary => (t.tint, t.tint_hover, t.tint, t.foreground),
+        .Tertiary => (clear, t.hover, t.active, t.foreground),
+        .Ghost => (clear, t.hover, t.active, if p.active { t.foreground } else { t.muted_foreground }),
+        .Destructive => {
+            let a = if t.dark { 0.2f32 } else { 0.15f32 }
+            let wash = button_wash(k)
+            (alpha_f(wash, a), alpha_f(wash, a + 0.1f32), alpha_f(wash, a), ink_on(t, button_danger(k), over(k.surface(), alpha_f(wash, a + 0.1f32))))
+        },
+    }
+    let ink = p.ink ?? base
+    let lit = if p.variant == .Ghost && p.ink.is_none() { t.foreground } else { ink }
+    let held = if p.variant == .Destructive { hover } else { press }
+    // Only the paint moves. The content and click target keep their original boxes. The outer layer
+    // carries the inset and the faintest of the colours, the inner one adds the rest of the colour:
+    // the two leave at different speeds, and what reads the ground of the label finds it.
+    let shown = if p.active { held } else { rest }
+    let ground = if shown.a == 0u8 || (press.a >= shown.a && (p.active || hover.a >= shown.a)) { shown } else if press.a < shown.a { press } else { hover }
+    let overlay = zrowui_ui.Style.new().position(.Absolute).inset(0.0f32).pointer_events(.None)
+    let paint = overlay.clone().background_color(if shown.a == 0u8 { zrowui_ui.with_alpha(hover, 0u8) } else { button_topping(ground, shown) }).border_radius(k.shape.button)
+    if p.variant == .Tertiary { paint = paint.border(1.0f32, t.border) }
+    let fill = zrowui_ui.box_view<Msg>(paint, []).with_transition(tween(.Fast))
+    let plate = overlay.clone().background_color(ground).border_radius(k.shape.button)
+    if !disabled && !p.active { fill = fill.when_group("button", .Hovered, zrowui_ui.Style.new().background_color(button_topping(ground, hover))) }
+    if !disabled { fill = fill.when_group("button", .Pressed, zrowui_ui.Style.new().background_color(button_topping(ground, press))) }
+    let bed = zrowui_ui.box_view<Msg>(plate, [move fill])
+    if !disabled {
+        bed = bed.when_group("button", .Pressed, zrowui_ui.Style.new().inset(1.0f32)).with_press_transition(tween(.Fast), button_leave())
+    }
+    let root = zrowui_ui.Style.new().flex_row().height(edge).flex_shrink(0.0f32)
+        .align_items(.Center).justify_content(.Center).border_radius(k.shape.button)
+    if square { root = root.width(edge) }
+    if p.full_width { root = root.width_pct(100.0f32) } else { root = root.align_self(.Start) }
+    if edge < 28.0f32 * k.scale { root = root.hit_slop(2.0f32) }
+    if disabled && !p.loading { root = root.opacity(0.5f32) }
+    let compact = k.size.variant == .Compact
+    let pad = if square { 0.0f32 } else if compact { 12.0f32 } else { 16.0f32 }
+    let start = if !square && p.icon.is_some() { pad - 4.0f32 } else { pad }
+    let end = if !square && (p.icon_end.is_some() || !p.shortcut.is_empty()) { pad - 4.0f32 } else { pad }
+    let content = zrowui_ui.Style.new().align_items(.Center).justify_content(.Center).gap(k.scale * (if compact { 4.0f32 } else { 6.0f32 }))
+        .flex_shrink(1.0f32).min_width(0.0f32).padding_tblr(0.0f32, end * k.scale, 0.0f32, start * k.scale)
+        .pointer_events(.None).opacity(if p.loading { 0.0f32 } else { 1.0f32 })
+    let parts: Vec<zrowui_ui.View<Msg>> = []
+    if p.icon is .Some(name) { parts.push(button_glyph<Msg>(name, glyph, ink, lit, p.active, !disabled)) }
+    if !square {
+        let label = zrowui_ui.text<Msg>(p.label, text_style(k, .Body, ink).no_wrap().ellipsis().min_width(0.0f32).flex_shrink(1.0f32))
+        if !disabled && lit != ink {
+            let bright = zrowui_ui.Style.new().color(lit)
+            label = label.when_group("button", .Hovered, bright).when_group("button", .FocusVisible, bright).with_transition(tween(.Fast))
+        }
+        parts.push(move label)
+        if !p.shortcut.is_empty() { parts.push(key_caps<Msg>(k, p.shortcut, p.variant == .Primary)) }
+        else if p.icon_end is .Some(name) { parts.push(button_glyph<Msg>(name, glyph, ink, lit, p.active, !disabled)) }
+    }
+    let kids: Vec<zrowui_ui.View<Msg>> = [move bed, zrowui_ui.row<Msg>(content, move parts).with_transition(fade())]
+    if p.loading {
+        kids.push(zrowui_ui.box_view<Msg>(overlay.align_items(.Center).justify_content(.Center), [spinner<Msg>(glyph, ink)]).with_key("spinner"))
+    }
+    let v = zrowui_ui.View.new<Msg>(.Button).with_style(root).with_children(move kids).group("button")
+        .with_ax_label(p.label).with_disabled(disabled).with_state(.Busy, p.loading).with_state(.Selected, p.active)
+    if !disabled {
+        v = v.on_click(msg.clone()).merge_style(zrowui_ui.Style.new().cursor(.Pointer))
+            .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, t.focus))
+    }
+    if !p.tooltip.is_empty() { v = v.tooltip(p.tooltip, zrowui_ui.AnchoredPlacement.above().offset(8.0f32 * k.scale)) }
+    v
+}

@@ -1,0 +1,157 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum NotesKind { Heading(TypeRole), Paragraph, Item, Code, Quote, Table, Rule }
+
+pub struct NotesBlock {
+    pub kind: NotesKind
+    pub content: str
+    pub marker: str
+    pub checked: Option<bool>
+    pub depth: u64
+    pub align: Vec<zrowui_ui.TextAlign>
+    pub rows: Vec<Vec<str>>
+}
+
+pub struct ParsedNotes {
+    pub blocks: Vec<NotesBlock>
+    pub truncated: bool
+}
+
+fn notes_cells(s: str) -> Vec<str> {
+    let cells: Vec<str> = []
+    let parts = s.replace("\\|", "\t").split("|")
+    for i in 0u64..parts.len() {
+        if parts[i].is_empty() && (i == 0u64 || i + 1u64 == parts.len()) { continue }
+        cells.push(parts[i].replace("\t", "|").trim())
+    }
+    cells
+}
+
+pub fn parse_notes(source: str) -> ParsedNotes {
+    let end = source.floor_char_boundary(std.num.min(source.len(), 65536u64))
+    let lines = source[0u64..end].lines()
+    let result = ParsedNotes { blocks: [], truncated: end < source.len() }
+    let budget = 2000u64
+    let i = 0u64
+    let join = false
+    while i < lines.len() {
+        let line = lines[i].trim()
+        let depth = std.num.min(6u64, (lines[i].len() - line.len()) / 2u64)
+        i += 1u64
+        if line.is_empty() { join = false; continue }
+        if budget == 0u64 { result.truncated = true; break }
+        let b = NotesBlock { kind: .Paragraph, content: line.clone(), marker: "", checked: .None, depth: depth, align: [], rows: [] }
+        let split = line.find(" ") catch { NotFound => line.len() }
+        let prefix = line[0u64..split].clone()
+        let tail = line[std.num.min(split + 1u64, line.len())..line.len()].trim()
+        if line.starts_with("```") || line.starts_with("~~~") {
+            b.kind = .Code
+            b.content = ""
+            let fence = line[0u64..3u64].clone()
+            let start = i
+            while i < lines.len() && !lines[i].trim().starts_with(fence) {
+                if i > start { b.content = "${b.content}\n" }
+                b.content = "${b.content}${lines[i]}"
+                i += 1u64
+            }
+            i += 1u64
+        } else if line == "---" || line == "***" || line == "___" {
+            b.kind = .Rule
+        } else if line.starts_with(">") {
+            b.kind = .Quote
+            b.content = line[1u64..line.len()].trim()
+        } else if prefix.starts_with("#") && prefix.replace("#", "").is_empty() {
+            b.kind = .Heading(if prefix == "#" { TypeRole.Display } else if prefix == "##" { TypeRole.Title } else { TypeRole.Subtitle })
+            b.content = move tail
+        } else if prefix == "-" || prefix == "*" || prefix == "+" || ((prefix.ends_with(".") || prefix.ends_with(")")) && std.bytes.of_str(line)[0] >= 48u8 && std.bytes.of_str(line)[0] <= 57u8) {
+            b.kind = .Item
+            b.marker = if prefix.len() == 1u64 { "•" } else { prefix.replace(")", ".") }
+            if tail.starts_with("[x] ") || tail.starts_with("[X] ") || tail.starts_with("[ ] ") {
+                b.checked = .Some(!tail.starts_with("[ ]"))
+                b.content = tail[4u64..tail.len()].trim()
+            } else { b.content = move tail }
+        } else if line.contains("|") && i < lines.len() && lines[i].contains("|") && lines[i].contains("---") {
+            b.kind = .Table
+            let cols = notes_cells(lines[i].trim())
+            if cols.len() >= budget { result.truncated = true; break }
+            for col in cols {
+                if !col.ends_with(":") { b.align.push(.Left) }
+                else if col.starts_with(":") { b.align.push(.Center) }
+                else { b.align.push(.Right) }
+            }
+            let header = i - 1u64
+            i = header
+            while i < lines.len() && lines[i].contains("|") {
+                let row = notes_cells(lines[i].trim())
+                if row.len() != cols.len() || cols.is_empty() { break }
+                if row.len() >= budget { result.truncated = true; budget = 1u64; break }
+                budget -= row.len()
+                b.rows.push(move row)
+                i += if i == header { 2u64 } else { 1u64 }
+            }
+            if i == header { b.kind = .Paragraph; i += 1u64 }
+        } else if join {
+            let last = result.blocks.len() - 1u64
+            let joined = "${result.blocks[last].content} $line"
+            result.blocks[last].content = move joined
+            continue
+        }
+        join = b.kind == .Paragraph
+        result.blocks.push(move b)
+        budget -= 1u64
+    }
+    result
+}
+
+fn notes_inline<Msg>(k: Kit, source: str, style: zrowui_ui.Style) -> zrowui_ui.View<Msg> {
+    let runs: Vec<zrowui_ui.TextRun> = []
+    let label = std.bytes.Bytes.new()
+    let cursor = 0u64
+    let i = 0u64
+    while i < source.len() && runs.len() < 128u64 {
+        let rest = source[i..source.len()]
+        if rest.starts_with("\\[") || rest.starts_with("\\*") {
+            label.push_str(source[cursor..i])
+            cursor = i + 1u64
+            i += 2u64
+            continue
+        }
+        if rest.starts_with("[") || rest.starts_with("![") {
+            let mid = source.find_from("](", i) catch { NotFound => source.len() }
+            if mid < source.len() {
+                let close = source.find_from(")", mid + 2u64) catch { NotFound => source.len() }
+                if close < source.len() {
+                    label.push_str(source[cursor..i])
+                    let open = if rest.starts_with("!") { i + 2u64 } else { i + 1u64 }
+                    label.push_str(source[open..mid])
+                    i = close + 1u64
+                    cursor = i
+                    continue
+                }
+            }
+        }
+        let mark = if rest.starts_with("**") { "**" } else if rest.starts_with("*") { "*" } else if rest.starts_with("`") { "`" } else { "" }
+        if !mark.is_empty() {
+            let start = i + mark.len()
+            let end = source.find_from(mark, start) catch { NotFound => source.len() }
+            if end > start && end < source.len() {
+                label.push_str(source[cursor..i])
+                let at = label.len().to_u32()
+                label.push_str(source[start..end])
+                let run = zrowui_ui.TextRun.new(at, label.len().to_u32())
+                if mark == "`" { runs.push(run.mono().color(k.theme.foreground)) }
+                else if mark == "**" { runs.push(run.weight(600u32).color(k.theme.foreground)) }
+                else { runs.push(run.italic()) }
+                i = end + mark.len()
+                cursor = i
+                continue
+            }
+        }
+        i += 1u64
+        while i < source.len() && source.floor_char_boundary(i) != i { i += 1u64 }
+    }
+    label.push_str(source[cursor..source.len()])
+    let plain = label.to_str() catch { std.Malformed => "" }
+    zrowui_ui.rich_text<Msg>(plain, runs.view_of(), style)
+}

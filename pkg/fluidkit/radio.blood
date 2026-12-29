@@ -1,0 +1,22 @@
+namespace zrowui_fluidkit
+
+pub fn radio_circle<Msg: std.Clone>(k: Kit, selected: bool) -> zrowui_ui.View<Msg> {
+    let d = k.size.icon * 0.5f32
+    let dot = zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().size(d, d).border_radius(d).background_color(k.theme.foreground)
+        .opacity(if selected { 1.0f32 } else { 0.0f32 }).scale(if selected { 1.0f32 } else { 0.3f32 }), [])
+        .with_key("dot").with_transition(if selected { spring(.Fast) } else { zrowui_engine.Transition.ease_in(40u16) })
+    choice_mark<Msg>(k, choice_mark_style(k, k.size.icon, selected, false), selected, false, move dot)
+}
+
+pub fn radio_group<Msg: std.Clone>(k: Kit, p: ChoiceGroupProps<Msg>, items: Vec<ChoiceItem<Msg>>) -> zrowui_ui.View<Msg> {
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..items.len() {
+        let kids: Vec<zrowui_ui.View<Msg>> = []
+        if items[i].selected {
+            kids.push(choice_layer<Msg>("${p.id}-selection", k.shape.bg, k.theme.active, .Moderate))
+        }
+        rows.push(choice_row<Msg>(k, p, items[i], true, move kids))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(2.0f32), move rows).with_test_id(p.id)
+        .with_ax_role(zrowui_core_ax.ROLE_RADIO_GROUP.to_u16()).with_ax_label(p.label).roving(.Both)
+}

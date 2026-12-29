@@ -1,0 +1,119 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum ToolKind {
+    Button,
+    /// On or off by itself, or one of several that may all be on.
+    Toggle,
+    /// One of a run of neighbours. A press on the chosen one keeps it.
+    Choice,
+    Separator,
+}
+
+/// The label names an icon and is its tooltip. `with_text` draws it instead.
+pub struct ToolItem<Msg> {
+    pub id: str
+    pub label: str
+    pub kind: ToolKind
+    pub icon: Option<IconName>
+    pub icon_end: Option<IconName>
+    pub shortcut: Vec<str>
+    pub text: bool
+    pub on: bool
+    pub open: Option<bool>
+    pub disabled: bool
+    pub msg: Option<Msg>
+}
+
+pub fn ToolItem.button<Msg>(id: str, label: str, name: IconName, move msg: Msg) -> ToolItem<Msg> { tool_item<Msg>(id, label, .Button, .Some(name), false, .Some(move msg)) }
+pub fn ToolItem.toggle<Msg>(id: str, label: str, name: IconName, on: bool, move msg: Msg) -> ToolItem<Msg> { tool_item<Msg>(id, label, .Toggle, .Some(name), on, .Some(move msg)) }
+pub fn ToolItem.choice<Msg>(id: str, label: str, name: IconName, on: bool, move msg: Msg) -> ToolItem<Msg> { tool_item<Msg>(id, label, .Choice, .Some(name), on, .Some(move msg)) }
+pub fn ToolItem.word<Msg>(id: str, label: str, move msg: Msg) -> ToolItem<Msg> { tool_item<Msg>(id, label, .Button, .None, false, .Some(move msg)).with_text(true) }
+pub fn ToolItem.separator<Msg>() -> ToolItem<Msg> { tool_item<Msg>("", "", .Separator, .None, false, .None) }
+
+fn tool_item<Msg>(id: str, label: str, kind: ToolKind, name: Option<IconName>, on: bool, move msg: Option<Msg>) -> ToolItem<Msg> {
+    ToolItem { id: id.clone(), label: label.clone(), kind: kind, icon: name, icon_end: .None, shortcut: [], text: false, on: on, open: .None, disabled: false, msg: move msg }
+}
+
+pub fn ToolItem.with_text<Msg>(move t: ToolItem<Msg>, on: bool) -> ToolItem<Msg> { t.text = on; t }
+pub fn ToolItem.with_icon<Msg>(move t: ToolItem<Msg>, name: IconName) -> ToolItem<Msg> { t.icon = .Some(name); t }
+pub fn ToolItem.with_icon_end<Msg>(move t: ToolItem<Msg>, name: IconName) -> ToolItem<Msg> { t.icon_end = .Some(name); t }
+pub fn ToolItem.with_shortcut<Msg>(move t: ToolItem<Msg>, move keys: Vec<str>) -> ToolItem<Msg> { t.shortcut = move keys; t }
+pub fn ToolItem.with_disabled<Msg>(move t: ToolItem<Msg>, on: bool) -> ToolItem<Msg> { t.disabled = on; t }
+/// The tool opens a menu that anchors to its id.
+pub fn ToolItem.with_menu<Msg>(move t: ToolItem<Msg>, open: bool) -> ToolItem<Msg> { t.open = .Some(open); t }
+
+pub struct ToolbarProps<Msg> {
+    pub id: str
+    pub label: str
+    pub vertical: bool
+    pub ghost: bool
+    pub hot: str
+    pub hover: Option<Msg>
+}
+
+pub fn ToolbarProps.new<Msg>(id: str, label: str) -> ToolbarProps<Msg> {
+    ToolbarProps { id: id.clone(), label: label.clone(), vertical: false, ghost: false, hot: "", hover: .None }
+}
+
+pub fn ToolbarProps.with_vertical<Msg>(move p: ToolbarProps<Msg>, on: bool) -> ToolbarProps<Msg> { p.vertical = on; p }
+/// No outline and no padding, for a bar inside something that has its own frame.
+pub fn ToolbarProps.with_ghost<Msg>(move p: ToolbarProps<Msg>, on: bool) -> ToolbarProps<Msg> { p.ghost = on; p }
+/// Keep `hot` with `choice_hover`, and one fill glides over the tools.
+pub fn ToolbarProps.with_hover<Msg>(move p: ToolbarProps<Msg>, hot: str, move msg: Msg) -> ToolbarProps<Msg> { p.hot = hot.clone(); p.hover = .Some(move msg); p }
+
+fn tool_view<Msg: std.Clone>(k: Kit, p: ToolbarProps<Msg>, t: ToolItem<Msg>) -> zrowui_ui.View<Msg> {
+    let edge = half(k.scale * (if k.size.variant == .Compact { 28.0f32 } else { 36.0f32 }))
+    let held = t.on || (t.open ?? false)
+    let hot = p.hot == t.id && !t.disabled
+    let ink = if held || hot { k.theme.foreground } else { k.theme.muted_foreground }
+    let kids: Vec<zrowui_ui.View<Msg>> = [
+        zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().position(.Absolute).inset(0.0f32).border_radius(k.shape.bg).background_color(k.theme.active)
+            .opacity(if held { 1.0f32 } else { 0.0f32 }).pointer_events(.None), []).with_key("on").with_transition(fade()),
+    ]
+    if hot && !held { kids.push(choice_layer<Msg>("${p.id}-hover", k.shape.bg, k.theme.hover, .Fast)) }
+    if t.icon is .Some(name) { kids.push(thickening_icon<Msg>(name, k.size.icon, ink, held, "tool")) }
+    let style = zrowui_ui.Style.new().height(edge).min_width(edge).flex_shrink(0.0f32).align_items(.Center).justify_content(.Center)
+        .gap(half(k.scale * (if k.size.variant == .Compact { 4.0f32 } else { 6.0f32 }))).border_radius(k.shape.bg)
+    if t.text {
+        style = style.padding_xy(k.size.px, 0.0f32)
+        kids.push(zrowui_ui.text<Msg>(t.label, text_style(k, .Body, ink).no_wrap()).when_group("tool", .FocusVisible, zrowui_ui.Style.new().color(k.theme.foreground)).with_transition(tween(.Fast)))
+        if !t.shortcut.is_empty() { kids.push(key_caps<Msg>(k, t.shortcut, false)) }
+    }
+    if t.icon_end is .Some(name) { kids.push(icon<Msg>(name, k.size.icon - 2.0f32 * k.scale, ink)) }
+    let role = match t.kind { .Choice => "radio", .Toggle => "checkBox", _ => "button" }
+    let v = zrowui_ui.row<Msg>(style, move kids).group("tool").with_key(t.id).with_test_id(t.id).with_ax_label(t.label)
+        .with_ax_role(zrowui_core_ax.role_id_from_name(role).to_u16()).with_disabled(t.disabled)
+    if t.kind != .Button { v = v.with_state(.Checked, t.on) }
+    if t.open is .Some(open) { v = v.with_state(.Expanded, open) }
+    if t.disabled { return v.merge_style(zrowui_ui.Style.new().opacity(0.5f32)) }
+    if !t.text {
+        let hint = if t.shortcut.is_empty() { t.label.clone() } else { "${t.label}  ${std.text.join(t.shortcut, "")}" }
+        let side = if p.vertical { zrowui_ui.AnchoredPlacement.right() } else { zrowui_ui.AnchoredPlacement.above() }
+        v = v.tooltip(hint, side.offset(8.0f32 * k.scale))
+    }
+    if t.msg.clone() is .Some(msg) { v = v.on_click(msg.clone()) }
+    if p.hover is .Some(h) { v = v.on_hover(h.clone()).on_hover_end(h.clone()) }
+    else if !held { v = v.when(.Hovered, zrowui_ui.Style.new().background_color(k.theme.hover)) }
+    v.merge_style(zrowui_ui.Style.new().cursor(.Pointer).press_bg(k.theme.hover))
+        .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus)).with_transition(tween(.Fast))
+}
+
+/// Tools that share one Tab stop, one gliding highlight and one side for their tooltips. Arrows walk them round, Home and End jump.
+pub fn tool_strip<Msg: std.Clone>(k: Kit, p: ToolbarProps<Msg>, items: Vec<ToolItem<Msg>>) -> zrowui_ui.View<Msg> {
+    let long = half(k.scale * (if k.size.variant == .Compact { 16.0f32 } else { 20.0f32 }))
+    let side = half(4.0f32 * k.scale)
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..items.len() {
+        if items[i].kind == .Separator {
+            let line = zrowui_ui.Style.new().background_color(k.theme.border).flex_shrink(0.0f32).align_self(.Center)
+            kids.push(zrowui_ui.box_view<Msg>(if p.vertical { line.size(long, 1.0f32).margin_xy(0.0f32, side) } else { line.size(1.0f32, long).margin_xy(side, 0.0f32) }, []).with_role("separator"))
+        } else { kids.push(tool_view<Msg>(k, p, items[i])) }
+    }
+    let style = zrowui_ui.Style.new().gap(half(2.0f32 * k.scale)).align_self(.Start).align_items(.Center).max_width_pct(100.0f32)
+    if !p.ghost {
+        style = style.padding(side).border(1.0f32, k.theme.border).border_radius(if k.shape.variant == .Pill { 999.0f32 } else { k.shape.bg + side + 1.0f32 })
+    }
+    let bar = if p.vertical { zrowui_ui.col<Msg>(style, move kids) } else { zrowui_ui.row<Msg>(style.flex_wrap(.Wrap), move kids) }
+    bar.with_test_id(p.id).with_ax_label(p.label).with_role("toolbar").roving(if p.vertical { .Vertical } else { .Horizontal })
+}

@@ -1,0 +1,182 @@
+namespace zrowui_fluidkit
+
+/// A step of the trail. The id names one destination: it is the key, the test id and what a menu anchors to.
+pub struct Crumb<Msg> {
+    pub id: str
+    pub label: str
+    pub icon: Option<IconName>
+    pub open: Option<bool>
+    pub msg: Option<Msg>
+}
+
+/// Without `with_press` the step is the current page.
+pub fn Crumb.new<Msg>(id: str, label: str) -> Crumb<Msg> { Crumb { id: id.clone(), label: label.clone(), icon: .None, open: .None, msg: .None } }
+pub fn Crumb.with_icon<Msg>(move c: Crumb<Msg>, name: IconName) -> Crumb<Msg> { c.icon = .Some(name); c }
+pub fn Crumb.with_press<Msg>(move c: Crumb<Msg>, move msg: Msg) -> Crumb<Msg> { c.msg = .Some(move msg); c }
+/// The step opens a menu of its siblings. Its chevron turns down while the menu is open.
+pub fn Crumb.with_menu<Msg>(move c: Crumb<Msg>, open: bool) -> Crumb<Msg> { c.open = .Some(open); c }
+
+@derive(Eq, Show)
+pub enum BreadcrumbMsg { Trail, Step(str), Hover, More, Menu(MenuAction) }
+
+/// What the trail measured about itself. Give every `BreadcrumbMsg` to `update`.
+pub struct BreadcrumbState {
+    /// At most this many links and pages; 0 folds only what does not fit.
+    pub max: u64
+    /// The hidden steps are shown in place, on as many lines as they need.
+    pub unfolded: bool
+    /// The menu of hidden steps.
+    pub menu: MenuState
+    hot: str
+    width: f32
+    steps: Map<str, f32>
+}
+
+pub fn BreadcrumbState.new() -> BreadcrumbState {
+    BreadcrumbState { max: 0u64, unfolded: false, menu: MenuState.new(), hot: "", width: 0.0f32, steps: Map.new() }
+}
+
+pub fn BreadcrumbState.with_max(move s: BreadcrumbState, n: u64) -> BreadcrumbState { s.max = n; s }
+
+/// Returns the id of the hidden step that was picked in the menu.
+pub fn BreadcrumbState.update(mut s: BreadcrumbState, move msg: BreadcrumbMsg, ev: zrowui_ui.UiEvent) -> Option<str> {
+    match move msg {
+        .Trail => { s.width = ev.box_w }
+        .Step(id) => { if ev.box_w > 0.0f32 { s.steps.insert(id, ev.box_w) } }
+        .Hover => choice_hover(mut s.hot, ev)
+        .More => s.menu.update(if s.menu.open { .Close } else { .Open(.First) }, "")
+        .Menu(action) => {
+            s.menu.update(action, ev.value)
+            if action is .Pick(id) {
+                s.menu.update(.Close, "")
+                return .Some(id.clone())
+            }
+        }
+    }
+    .None
+}
+
+const CRUMB_MORE: f32 = 44.0f32
+
+/// How many steps after the first one are folded away. A count keeps the page
+/// and its parent. Lack of room can take the parent too, before the name of the page is cut.
+pub fn BreadcrumbState.folded(s: BreadcrumbState, ids: Vec<str>) -> u64 {
+    let n = ids.len()
+    if s.unfolded || n < 3u64 { return 0u64 }
+    let most = n - 2u64
+    let hidden = 0u64
+    if s.max > 0u64 && n > s.max && n > 3u64 { hidden = std.num.min(n - 3u64, n - s.max) }
+    if s.width <= 0.0f32 { return hidden }
+    let need = 0.0f32
+    for i in 0u64..n { if i == 0u64 || i > hidden { need += s.steps.get_cloned(ids[i]) ?? 0.0f32 } }
+    if hidden > 0u64 { need += CRUMB_MORE }
+    while need > s.width + 0.5f32 && hidden < most {
+        if hidden == 0u64 { need += CRUMB_MORE }
+        hidden += 1u64
+        need -= s.steps.get_cloned(ids[hidden]) ?? 0.0f32
+    }
+    hidden
+}
+
+fn crumb_ink(k: Kit, on: bool) -> zrowui_core_tree.Color { if on { k.theme.foreground } else { k.theme.muted_foreground } }
+
+fn crumb_view<Msg: std.Clone>(k: Kit, group: str, c: Crumb<Msg>, more: bool, separator: str, glide: Option<bool>, shrink: bool) -> zrowui_ui.View<Msg> {
+    let compact = k.size.variant == .Compact
+    let gap = half(k.scale * (if compact { 4.0f32 } else { 6.0f32 }))
+    let link = c.msg.is_some()
+    let open = c.open ?? false
+    let ink = crumb_ink(k, !link || open)
+    let lit = zrowui_ui.Style.new().color(k.theme.foreground).tint_color(k.theme.foreground)
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    if glide == .Some(true) && link { kids.push(choice_layer<Msg>("$group-hover", k.shape.item, k.theme.hover, .Fast)) }
+    let word: Vec<zrowui_ui.View<Msg>> = []
+    if c.icon is .Some(name) { word.push(icon<Msg>(name, k.size.icon, ink)) }
+    if !c.label.is_empty() && !more {
+        word.push(zrowui_ui.text<Msg>(c.label, text_style(k, .Body, ink).no_wrap().ellipsis().min_width(0.0f32).flex_shrink(1.0f32))
+            .tooltip_when_cut(zrowui_ui.AnchoredPlacement.below().offset(8.0f32 * k.scale)))
+    }
+    if more { word.push(icon<Msg>(.Ellipsis, k.size.icon, ink)) }
+    for v in move word {
+        kids.push(if link { v.when_group("crumb", .Hovered, lit.clone()).when_group("crumb", .FocusVisible, lit.clone()).with_transition(tween(.Fast)) } else { v })
+    }
+    if link {
+        // The chevron belongs to the step it follows, so the crumbs touch and the highlight has no gap to cross.
+        if separator == "chevron" {
+            let turn = zrowui_ui.Style.new().rotate(90.0f32)
+            let arrow = icon<Msg>(.ChevronRight, k.size.icon - 2.0f32 * k.scale, k.theme.muted_foreground)
+            if c.open.is_some() {
+                if open { arrow = arrow.merge_style(turn.clone()) }
+                arrow = arrow.when_group("crumb", .Hovered, turn.clone()).when_group("crumb", .FocusVisible, turn).with_transition(zrowui_engine.Transition.ease_out(150u16))
+            }
+            kids.push(move arrow)
+        } else if !separator.is_empty() { kids.push(text<Msg>(k, separator, .Body, k.theme.muted_foreground).with_ax_label("")) }
+    }
+    let edge = half(k.scale * (if compact { 6.0f32 } else { 8.0f32 }))
+    let style = zrowui_ui.Style.new().height(half(k.scale * (if compact { 24.0f32 } else { 28.0f32 }))).align_items(.Center).gap(gap)
+        .padding_tblr(0.0f32, if link && !separator.is_empty() { gap } else { edge }, 0.0f32, edge).border_radius(k.shape.item)
+    let v = zrowui_ui.row<Msg>(if link { style.max_width(half(k.scale * (if compact { 160.0f32 } else { 192.0f32 })) + 24.0f32 * k.scale).flex_shrink(0.0f32) } else { if shrink { style.flex_shrink(1.0f32).min_width(half(48.0f32 * k.scale)) } else { style.flex_shrink(0.0f32) } }, move kids)
+        .group("crumb").with_ax_label(c.label)
+    if !c.id.is_empty() { v = v.with_key(c.id).with_test_id(c.id) }
+    if c.msg.clone() is .Some(msg) {
+        v = v.on_click(msg.clone()).with_role(if c.open.is_some() || more { "button" } else { "link" }).merge_style(zrowui_ui.Style.new().cursor(.Pointer))
+            .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus))
+        if c.open.is_some() { v = v.with_state(.Expanded, open) }
+        if glide.is_none() { v = v.merge_style(zrowui_ui.Style.new().hover_bg(k.theme.hover)).with_transition(tween(.Fast)) }
+    } else { v = v.with_state(.Selected, true) }
+    v
+}
+
+fn crumb_item<Msg>(c: Crumb<Msg>) -> MenuItem {
+    let item = MenuItem.new(c.id, c.label)
+    if c.icon is .Some(name) { item.with_icon(name) } else { item }
+}
+
+fn crumb_menu_msg(move a: MenuAction) -> BreadcrumbMsg { .Menu(move a) }
+
+/// The menu of a `with_menu` step. Give it the id of the step, and mount it beside the trail while it is open.
+pub fn breadcrumb_menu<Msg>(k: Kit, p: MenuProps, emit: fn(move MenuAction) -> Msg) -> zrowui_ui.View<Msg> {
+    if !p.state.open { return overlay_hidden<Msg>() }
+    popup<MenuAction>(k, PopupProps.new(p.id, true).with_width(p.width), menu_body(k.above(2u32), p, .Popup), .Close).map(emit)
+}
+
+/// The trail to the current page: one highlight over every step, menus on steps, and a middle that folds into a button when
+/// there is no room for it. `separator` is "chevron", another character, or empty. The folded button is "$id-more".
+pub fn breadcrumb_trail<Msg: std.Clone>(k: Kit, id: str, s: BreadcrumbState, crumbs: Vec<Crumb<Msg>>, separator: str, send: fn(move BreadcrumbMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let hidden = s.folded([crumbs[i].id.clone() for i in 0u64..crumbs.len()])
+    // The page gives way only when nothing is left to fold. Until then it keeps its own width, which is what the fold counts with.
+    let last = crumbs.len() < 3u64 || hidden + 2u64 >= crumbs.len()
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..crumbs.len() {
+        if i > 0u64 && i <= hidden {
+            if i == 1u64 {
+                let steps = if hidden == 1u64 { "step" } else { "steps" }
+                let more = Crumb.new<Msg>("$id-more", "Show $hidden hidden $steps").with_press(send(.More))
+                if s.menu.open { more = more.with_menu(true) }
+                kids.push(crumb_view<Msg>(k, id, more, true, separator, .Some(s.hot == more.id), false).on_hover(send(.Hover)).on_hover_end(send(.Hover)))
+            }
+            continue
+        }
+        let v = crumb_view<Msg>(k, id, crumbs[i], false, separator, .Some(s.hot == crumbs[i].id), last)
+        if crumbs[i].msg.is_some() { v = v.on_hover(send(.Hover)).on_hover_end(send(.Hover)).on_layout(send(.Step(crumbs[i].id.clone()))) }
+        else if !last { v = v.on_layout(send(.Step(crumbs[i].id.clone()))) }
+        kids.push(move v)
+    }
+    if hidden > 0u64 && s.menu.open {
+        let items = [crumb_item<Msg>(crumbs[i]) for i in 1u64..(hidden + 1u64)]
+        kids.push(breadcrumb_menu<BreadcrumbMsg>(k, MenuProps.new("$id-more", "Hidden steps", items, s.menu), crumb_menu_msg).map(send))
+    }
+    let style = zrowui_ui.Style.new().align_items(.Center).min_width(0.0f32)
+    if s.unfolded { style = style.flex_wrap(.Wrap) }
+    zrowui_ui.row<Msg>(style, move kids).with_test_id(id).with_role("navigation").with_ax_label("Breadcrumb").on_layout(send(.Trail))
+}
+
+/// A plain trail with nothing to measure. It wraps when it is too long.
+pub fn breadcrumb<Msg: std.Clone>(k: Kit, labels: Vec<str>, ancestors: Vec<Msg>) -> zrowui_ui.View<Msg> {
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..labels.len() {
+        let c = Crumb.new<Msg>("", labels[i])
+        if i + 1u64 < labels.len() && i < ancestors.len() { c = c.with_press(ancestors[i].clone()) }
+        kids.push(crumb_view<Msg>(k, "", c, false, "chevron", .None, true))
+    }
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).flex_wrap(.Wrap), move kids).with_role("navigation").with_ax_label("Breadcrumb")
+}

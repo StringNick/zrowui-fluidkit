@@ -1,0 +1,614 @@
+// The table: header, rows, cells and the editor inside a cell. Rows have one height, so a row's place needs no layout.
+namespace zrowui_fluidkit
+
+/// What all rows of one build share.
+struct TableFrame {
+    id: str
+    advanced: bool
+    cols: Vec<u64>
+    mins: Vec<f32>
+    /// The strip with the grip and the checkbox.
+    lead: f32
+    row: f32
+    width: f32
+    pinned: u64
+    carry: bool
+    /// Changes with everything above and with the theme, size and shape.
+    sig: zrowui_ui.Sig
+}
+
+const LEAD: f32 = 44.0f32
+/// Rows built beyond each end of the view.
+const SPARE_ROWS: u64 = 12u64
+
+fn table_text_width(s: str, font_px: f32) -> f32 {
+    std.num.min(s.len(), 28u64).to_f32() * font_px * 0.64f32
+}
+
+fn table_col_width(t: DataTable, c: u64) -> f32 {
+    if c < t.view.widths.len() && t.view.widths[c] > 0.0f32 { t.view.widths[c] } else { t.columns[c].width }
+}
+
+fn with_thousands(s: str) -> str {
+    let from = if s.starts_with("-") { 1u64 } else { 0u64 }
+    let end = from
+    while end < s.len() && s.byte(end) != 46u8 { end += 1u64 }
+    let out: Vec<u8> = []
+    for i in 0u64..s.len() {
+        if i > from && i < end && (end - i) % 3u64 == 0u64 { out.push(44u8) }
+        out.push(s.byte(i))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The text a reader sees. Sorting, filtering and editing use `cell_text`.
+pub fn cell_shown(column: TableColumn, value: DataCellValue) -> str {
+    if value is .Number(n) {
+        let plain = column.number.before.is_empty() && column.number.after.is_empty() && column.number.decimals == MAX_DECIMALS
+        if plain { return cell_text(value) }
+        let digits = format_decimal(n, column.number.decimals)
+        if column.number.padded && column.number.decimals > 0u32 {
+            if !digits.contains(".") { digits = "$digits." }
+            let have = 0u32
+            for i in 0u64..digits.len() { if digits.byte(i) == 46u8 { have = (digits.len() - i - 1u64).to_u32() } }
+            for _ in have..column.number.decimals { digits = "${digits}0" }
+        }
+        let sign = if digits.starts_with("-") { "-" } else { "" }
+        return "$sign${column.number.before}${with_thousands(digits[sign.len()..digits.len()])}${column.number.after}"
+    }
+    let raw = cell_text(value)
+    if column.editor is .Date { day_shown(raw) } else { raw }
+}
+
+/// "2027-01-09" as "Jan 9, 2027". Anything else stays.
+fn day_shown(raw: str) -> str {
+    if data_date_valid(raw) {
+        if parse_date(raw, Date.new(2000u32, 1u32, 1u32)) is .Some(d) { return "${short_name(MONTHS[d.month.to_u64() - 1u64])} ${d.day}, ${d.year}" }
+    }
+    raw.clone()
+}
+
+fn table_col_min_width(k: Kit, t: DataTable, c: u64, has_branch: bool, is_first: bool) -> f32 {
+    let fixed = table_col_width(t, c)
+    if fixed > 0.0f32 { return fixed }
+    let col = t.columns[c]
+    let font_px = k.size.pair(.Body).size
+    let pad = k.size.px * 2.0f32
+    let icon_w = k.size.icon + 4.0f32
+    let head_w = table_text_width(col.label, font_px * 1.05f32) + pad + font_px * 0.5f32
+    if col.sortable { head_w += icon_w }
+    if col.icon.is_some() { head_w += icon_w }
+    let cell_w = 0.0f32
+    for i in 0u64..std.num.min(24u64, t.rows.len()) {
+        let r = t.rows[i]
+        if c < r.cells.len() { cell_w = std.f32.max(cell_w, table_text_width(cell_shown(col, r.cells[c]), font_px) + pad) }
+    }
+    if is_first && has_branch { cell_w += icon_w + 6.0f32 }
+    std.f32.max(64.0f32 * k.scale, std.f32.max(head_w, cell_w))
+}
+
+fn table_frame(k: Kit, t: DataTable, p: DataPage, id: str, advanced: bool) -> TableFrame {
+    let cols = t.visible_columns()
+    let carry = advanced && t.reorder && t.can_reorder()
+    let lead = if advanced { half((if carry { LEAD } else { 36.0f32 }) * k.scale) } else { 0.0f32 }
+    let mins: Vec<f32> = []
+    let width = lead
+    let sig = zrowui_ui.Sig.new().text(id).flag(advanced).flag(k.theme.dark).flag(k.size.variant == .Compact)
+    for i in 0u64..cols.len() {
+        let w = table_col_min_width(k, t, cols[i], !p.branches.is_empty(), i == 0u64)
+        width += w
+        mins.push(w)
+        sig = sig.num(cols[i]).real(w).real(table_col_width(t, cols[i]))
+        if i < t.view.pinned && cols[i] < t.measured.len() { sig = sig.real(t.measured[cols[i]]) }
+    }
+    sig = sig.num(t.view.pinned).flag(carry).flag(t.scroll.0 > 0.0f32).real(k.scale).real(k.shape.item).text("${k.surface()}${k.theme.foreground}")
+    TableFrame { id: id.clone(), advanced: advanced, cols: move cols, mins: move mins, lead: lead, row: k.size.control + 1.0f32, width: width,
+        pinned: if advanced { t.view.pinned } else { 0u64 }, carry: carry, sig: sig }
+}
+
+fn table_track(k: Kit, t: DataTable, f: TableFrame, at: u64) -> zrowui_ui.Style {
+    let c = f.cols[at]
+    let col = t.columns[c]
+    let width = table_col_width(t, c)
+    let s = zrowui_ui.Style.new().height(k.size.control).align_items(.Center).gap(half(6.0f32 * k.scale)).padding_xy(k.size.px, 0.0f32)
+        .justify_content(match col.align { .Left => .Start, .Center => .Center, .Right => .End })
+    if width > 0.0f32 { s = s.width(width).flex_shrink(0.0f32) }
+    else { s = s.flex_basis(0.0f32).flex_grow(col.flex).min_width(f.mins[at]) }
+    s
+}
+
+/// Where a pinned column stands: after the ones pinned before it.
+fn table_pin_left(t: DataTable, f: TableFrame, at: u64) -> f32 {
+    let x = f.lead
+    for i in 0u64..at {
+        let c = f.cols[i]
+        let w = table_col_width(t, c)
+        x += if w > 0.0f32 { w } else { std.f32.max(f.mins[i], t.measured[c]) }
+    }
+    x
+}
+
+fn table_pin(k: Kit, t: DataTable, f: TableFrame, at: u64, paper: zrowui_core_tree.Color, move v: zrowui_ui.View<TableMsg>) -> zrowui_ui.View<TableMsg> {
+    if at >= f.pinned { return v }
+    if at + 1u64 == std.num.min(f.pinned, f.cols.len()) && t.scroll.0 > 0.0f32 {
+        v = v.child(zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().position(.Absolute).top(0.0f32).bottom(-1.0f32).right(0.0f32).width(1.0f32)
+            .background_color(k.theme.border).pointer_events(.None), []).with_key("edge"))
+    }
+    v.merge_style(zrowui_ui.Style.new().position(.Sticky).left(table_pin_left(t, f, at)).z_index(2i32).background_color(paper))
+        .with_transition(tween(.Fast))
+}
+
+fn table_line(k: Kit, vertical: bool) -> zrowui_ui.View<TableMsg> {
+    let s = zrowui_ui.Style.new().position(.Absolute).background_color(k.theme.focus).border_radius(1.0f32).pointer_events(.None).z_index(3i32)
+    zrowui_ui.box_view<TableMsg>(if vertical { s.top(4.0f32).bottom(4.0f32).width(2.0f32) } else { s.left(0.0f32).right(0.0f32).height(2.0f32) }, [])
+        .with_key("landing")
+}
+
+fn table_checkbox(k: Kit, state: CheckState, id: str, label: str, msg: TableMsg) -> zrowui_ui.View<TableMsg> {
+    let edge = half(24.0f32 * k.scale)
+    zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().size(edge, edge).align_items(.Center).justify_content(.Center).flex_shrink(0.0f32).cursor(.Pointer),
+        [check_square<TableMsg>(k, state, false)]).group("choice-mark").with_test_id(id).with_ax_label(label)
+        .with_ax_role(zrowui_core_ax.role_id_from_name("checkBox").to_u16())
+        .with_state(.Checked, state is .Checked).with_state(.Mixed, state is .Mixed).on_click(msg.clone())
+}
+
+fn table_head(k: Kit, t: DataTable, p: DataPage, f: TableFrame) -> zrowui_ui.View<TableMsg> {
+    let id = f.id
+    let muted = k.theme.muted_foreground
+    let heads: Vec<zrowui_ui.View<TableMsg>> = []
+    if f.advanced {
+        let state: CheckState = if p.checked == 0u64 { .Empty } else if p.checked < p.filtered.len() { .Mixed } else { .Checked }
+        let box_style = zrowui_ui.Style.new().width(f.lead).height(k.size.control).flex_shrink(0.0f32).align_items(.Center).justify_content(.End)
+        if f.pinned > 0u64 { box_style = box_style.position(.Sticky).left(0.0f32).z_index(2i32).background_color(k.surface()) }
+        heads.push(zrowui_ui.row<TableMsg>(box_style, [table_checkbox(k, state, "$id-all", "Select all ${p.filtered.len()} rows", .All)]))
+    }
+    for at in 0u64..f.cols.len() {
+        let c = f.cols[at]
+        let col = t.columns[c]
+        let open = t.menu == .Column(c)
+        let sorted: Option<SortDirection> = .None
+        let rank = 0u64
+        if t.view.sort is .Some(s) { if s.column == c { sorted = .Some(s.direction); rank = 1u64 } }
+        for i in 0u64..t.view.then_by.len() { if t.view.then_by[i].column == c { sorted = .Some(t.view.then_by[i].direction); rank = i + 2u64 } }
+        let ink = if open || sorted.is_some() { k.theme.foreground } else { muted }
+        let parts: Vec<zrowui_ui.View<TableMsg>> = []
+        if col.icon is .Some(name) { parts.push(icon<TableMsg>(name, k.size.icon - 2.0f32 * k.scale, ink)) }
+        parts.push(zrowui_ui.text<TableMsg>(col.label, text_style(k, .Body, ink).font_weight(600u16).ellipsis().no_wrap().min_width(0.0f32).flex_shrink(1.0f32)))
+        if sorted is .Some(direction) {
+            parts.push(icon<TableMsg>(.ArrowUp, half(14.0f32 * k.scale), ink).merge_style(zrowui_ui.Style.new().rotate(if direction == .Asc { 0.0f32 } else { 180.0f32 }))
+                .with_key("arrow").with_transition(spring(.Moderate)).with_enter(zrowui_engine.EnterMotion.fade()))
+            if !t.view.then_by.is_empty() { parts.push(zrowui_ui.text<TableMsg>("$rank", text_style(k, .Micro, muted).tabular_nums())) }
+        }
+        // The fill stands off the edges, so two lit heads would never touch.
+        let fill = zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().position(.Absolute).inset(2.0f32).border_radius(nested_radius(k.shape.bg, 2.0f32, 0.0f32))
+            .background_color(if open { k.theme.active } else { zrowui_ui.transparent() }).pointer_events(.None), []).with_key("fill").with_transition(tween(.Fast))
+        if (col.sortable || f.advanced) && !open { fill = fill.when_group("head-$at", .Hovered, zrowui_ui.Style.new().background_color(k.theme.hover)) }
+        let kids: Vec<zrowui_ui.View<TableMsg>> = [move fill]
+        for part in move parts { kids.push(part.merge_style(zrowui_ui.Style.new().pointer_events(.None))) }
+        if t.landing == .Column(c) { kids.push(table_line(k, true).merge_style(zrowui_ui.Style.new().left(0.0f32))) }
+        if f.advanced {
+            let pulling = false
+            if t.resizing is .Some(r) { pulling = r.column == c }
+            let line = zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().width(2.0f32).height_pct(50.0f32).border_radius(1.0f32).pointer_events(.None)
+                .background_color(if pulling { k.theme.focus } else { zrowui_ui.transparent() }), [])
+                .when_group("pull-$at", .Hovered, zrowui_ui.Style.new().background_color(k.theme.focus)).with_transition(tween(.Fast))
+            kids.push(zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().position(.Absolute).right(0.0f32).top(0.0f32).bottom(0.0f32).width(half(10.0f32 * k.scale))
+                .align_items(.End).justify_content(.Center).flex_col().cursor(.ResizeEw).z_index(1i32), [move line]).group("pull-$at").with_key("pull")
+                .with_test_id("$id-pull-${col.key}").with_ax_label("Resize ${col.label}").with_focusable(false)
+                .on_pointer_down(.ResizeStart(c)).on_pointer_move(.ResizeDrag).on_pointer_up(.ResizeEnd).on_double_click(.Resize(c, 0.0f32)))
+        }
+        let press: TableMsg = if f.advanced { .OpenMenu(if open { .Closed } else { .Column(c) }) } else { .Sort(c) }
+        let h = zrowui_ui.row<TableMsg>(table_track(k, t, f, at).border_radius(k.shape.bg), move kids).group("head-$at").with_key("head-${col.key}")
+            .with_ax_role(zrowui_core_ax.ROLE_COLUMN_HEADER.to_u16()).with_test_id("$id-sort-${col.key}")
+            .with_ax_label(if sorted is .Some(d) { if d == .Asc { "${col.label}, sorted ascending" } else { "${col.label}, sorted descending" } } else { col.label })
+        if col.sortable || f.advanced {
+            h = h.on_click(move press).merge_style(zrowui_ui.Style.new().cursor(.Pointer))
+                .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, -1.0f32, k.theme.focus))
+        }
+        if f.advanced {
+            h = h.on_layout(.Measured(c)).with_state(.Expanded, open)
+                .on_key("Alt+ArrowLeft", .MoveColumn(c, false)).on_key("Alt+ArrowRight", .MoveColumn(c, true))
+                .on_key("Alt+Shift+ArrowLeft", .Nudge(c, -16.0f32)).on_key("Alt+Shift+ArrowRight", .Nudge(c, 16.0f32))
+            if col.sortable { h = h.on_key("Shift+Enter", .Sort(c)) }
+            if t.reorder {
+                h = h.draggable("$id-col", "$c").drop_target("$id-col").on_drop(.DropColumn(c)).on_drag_over(.CarryOver(.Column(c))).on_drag_leave(.CarryLeave)
+            }
+        }
+        heads.push(table_pin(k, t, f, at, k.surface(), move h))
+    }
+    let style = zrowui_ui.Style.new().align_items(.Center).height(f.row).flex_shrink(0.0f32).border_bottom(1.0f32, k.theme.border)
+    if t.fill.is_some() { style = style.position(.Sticky).top(0.0f32).z_index(3i32).background_color(k.surface()) }
+    zrowui_ui.row<TableMsg>(style, move heads).with_ax_role(zrowui_core_ax.ROLE_ROW.to_u16()).roving(.Horizontal)
+}
+
+/// As `table_row_sig`, for the header.
+fn table_head_sig(t: DataTable, p: DataPage, f: TableFrame) -> zrowui_ui.Sig {
+    let sig = f.sig.num(if p.checked == 0u64 { 0u64 } else if p.checked < p.filtered.len() { 1u64 } else { 2u64 }).num(p.filtered.len()).flag(t.fill.is_some()).flag(t.reorder)
+    if t.view.sort is .Some(s) { sig = sig.num(s.column + 1u64).flag(s.direction == .Asc) }
+    for s in t.view.then_by { sig = sig.num(s.column + 1u64).flag(s.direction == .Asc) }
+    if t.menu is .Column(c) { sig = sig.text("open").num(c) }
+    if t.landing is .Column(c) { sig = sig.text("land").num(c) }
+    if t.resizing is .Some(r) { sig = sig.text("pull").num(r.column) }
+    for c in f.cols { sig = sig.text(t.columns[c].label).flag(t.columns[c].sortable) }
+    sig
+}
+
+fn table_tag(k: Kit, label: str, tone: BadgeTone) -> zrowui_ui.View<TableMsg> {
+    let h = half((if k.size.variant == .Compact { 18.0f32 } else { 22.0f32 }) * k.scale)
+    zrowui_ui.row<TableMsg>(zrowui_ui.Style.new().height(h).padding_xy(half(8.0f32 * k.scale), 0.0f32).align_items(.Center).border_radius(std.f32.min(k.shape.item, h * 0.5f32))
+        .background_color(chip_fill(k, tone, 0.15f32)).min_width(0.0f32).flex_shrink(1.0f32),
+        [zrowui_ui.text<TableMsg>(label, text_style(k, .Caption, chip_tone_ink(k, tone)).no_wrap().ellipsis().min_width(0.0f32))])
+}
+
+fn table_value(k: Kit, t: DataTable, f: TableFrame, i: u64, c: u64, ink: zrowui_core_tree.Color) -> zrowui_ui.View<TableMsg> {
+    let col = t.columns[c]
+    let row = t.rows[i]
+    if c >= row.cells.len() { return zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new(), []) }
+    if row.cells[c] is .Flag(on) {
+        if !(col.editor is .Checkbox) || !f.advanced {
+            return icon<TableMsg>(if on { .Check } else { .Minus }, k.size.icon, if on { k.theme.foreground } else { alpha_f(k.theme.muted_foreground, 0.6f32) })
+                .with_ax_label(if on { "Yes" } else { "No" })
+        }
+        return table_checkbox(k, if on { .Checked } else { .Empty }, "${f.id}-tick-${row.id}-$c", col.label, .Toggle(row.id.clone(), c)).with_focusable(false)
+    }
+    if row.cells[c] is .Tags(tags) {
+        return zrowui_ui.row<TableMsg>(zrowui_ui.Style.new().gap(half(4.0f32 * k.scale)).min_width(0.0f32).flex_shrink(1.0f32).clip(true),
+            [table_tag(k, tag, .Neutral).merge_style(zrowui_ui.Style.new().flex_shrink(0.0f32)) for tag in tags])
+    }
+    let shown = cell_shown(col, row.cells[c])
+    for (value, tone) in col.tones { if value == shown { return table_tag(k, shown, tone) } }
+    let words = text_style(k, .Body, ink).ellipsis().no_wrap().min_width(0.0f32).flex_shrink(1.0f32)
+    if row.cells[c] is .Number(_) { words = words.tabular_nums() }
+    if col.editor is .Date { words = words.tabular_nums() }
+    if col.editor is .Link { words = words.underline(true) }
+    zrowui_ui.text<TableMsg>(shown, words).tooltip_when_cut(zrowui_ui.AnchoredPlacement.below())
+}
+
+/// The engine moves the focus on Tab before any handler hears of it. A stop on either side of what has the keyboard tells which way it went.
+fn table_stop(after: bool, msg: TableMsg) -> zrowui_ui.View<TableMsg> {
+    zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().position(.Absolute).size(1.0f32, 1.0f32).pointer_events(.None), [])
+        .with_key(if after { "stop-after" } else { "stop-before" }).with_focusable(true).on_focus(msg.clone()).with_ax_label(if after { "Next cell" } else { "Previous cell" })
+}
+
+fn table_editor(k: Kit, t: DataTable, f: TableFrame, edit: DataEdit) -> zrowui_ui.View<TableMsg> {
+    let col = t.columns[edit.column]
+    let cell = "${f.id}-${edit.id}-${edit.column}"
+    let kids: Vec<zrowui_ui.View<TableMsg>> = []
+    if col.editor is .Select(options) {
+        let shown = if edit.draft.is_empty() { "" } else { edit.draft }
+        kids.push(zrowui_ui.row<TableMsg>(zrowui_ui.Style.new().flex_grow(1.0f32).padding_xy(k.size.px, 0.0f32).align_items(.Center).justify_content(.SpaceBetween), [
+            text<TableMsg>(k, shown, .Body, k.theme.foreground), icon<TableMsg>(.ChevronsUpDown, k.size.icon - 2.0f32 * k.scale, k.theme.muted_foreground)]))
+        let items = [MenuItem.new(o, o).with_checked(o == edit.draft) for o in options]
+        kids.push(table_menu(k, t, cell, "${f.id}-pick", col.label, move items, 184.0f32, false))
+    } else {
+        let props = InputProps.new("${f.id}-editor", edit.draft, col.label).with_placeholder(t.editor_placeholder(edit.column)).with_invalid(!edit.error.is_empty())
+        let field = input_editor<TableMsg>(k, props, .Draft).merge_style(zrowui_ui.Style.new().padding_xy(k.size.px, 0.0f32)
+            .text_align(if col.align == .Right { .Right } else { .Left }))
+            .with_key("field-${t.grabs}").autofocus().on_submit(.CommitMove(0i32, 1i32)).on_blur(.Blurred(edit.id.clone(), edit.column))
+        // Typing over a cell keeps the letter; opening it takes the whole text.
+        if edit.draft.len() > 1u64 { field = field.select_on_focus() }
+        kids.push(table_stop(false, .CommitMove(-1i32, 0i32)))
+        if edit.calendar is .Some(picker) {
+            field = field.on_key("ArrowDown", .Calendar(.MoveDays(7i32))).on_key("ArrowUp", .Calendar(.MoveDays(-7i32)))
+            kids.push(move field)
+            kids.push(table_stop(true, .CommitMove(1i32, 0i32)))
+            let raised = k.above(2u32)
+            let cal = overlay_surface(raised, k.popup_shape().container).width(calendar_cell(raised, picker) * 7.0f32 + half(16.0f32 * k.scale))
+            // An error takes the place of the calendar, since both stand at the cell.
+            if edit.error.is_empty() {
+                kids.push(zrowui_ui.col<TableMsg>(cal, [month_grid<DateAction>(raised, picker, { a => a }).map<DateAction, TableMsg>({ move a => .Calendar(a) })])
+                    .anchored_to(cell, zrowui_ui.AnchoredPlacement.below().offset(4.0f32)).on_top().with_key("calendar").with_test_id("${f.id}-calendar")
+                    .with_enter(zrowui_engine.EnterMotion.fade().from_scale(0.96f32)).with_exit(exit_for(.Fast)))
+            }
+        } else {
+            kids.push(move field)
+            kids.push(table_stop(true, .CommitMove(1i32, 0i32)))
+        }
+        if !edit.error.is_empty() {
+            kids.push(zrowui_ui.box_view<TableMsg>(overlay_surface(k.above(2u32), k.shape.item).padding_xy(half(8.0f32 * k.scale), half(6.0f32 * k.scale)),
+                [text<TableMsg>(k, edit.error, .Caption, invalid_ink(k))]).anchored_to(cell, zrowui_ui.AnchoredPlacement.above().offset(4.0f32)).on_top()
+                .with_test_id("${f.id}-editor-error").with_ax_role(zrowui_core_ax.ROLE_ALERT.to_u16()))
+        }
+    }
+    let ring = if edit.error.is_empty() { k.theme.focus } else { invalid_ink(k) }
+    let box = zrowui_ui.row<TableMsg>(overlay_inset().align_items(.Stretch).background_color(k.surface()).border_radius(std.f32.min(k.shape.item, 6.0f32))
+        .outline(2.0f32, -2.0f32, ring).z_index(2i32), move kids).with_key("edit").on_key("Escape", .Cancel)
+    // Clicks into the calendar take the focus from the field, so a press outside of both has to commit.
+    if edit.calendar.is_some() { box.on_dismiss(.Commit) } else { box }
+}
+
+fn table_menu(k: Kit, t: DataTable, anchor: str, id: str, label: str, move items: Vec<MenuItem>, width: f32, multiple: bool) -> zrowui_ui.View<TableMsg> {
+    let p = MenuProps.new(id, label, move items, t.list).with_width(half(width * k.scale)).with_multiple(multiple)
+    popup<MenuAction>(k, PopupProps.new(anchor, true).with_width(p.width).with_placement(zrowui_ui.AnchoredPlacement.below().offset(4.0f32)),
+        menu_body(k.above(2u32), p, .Popup), .Close).map<MenuAction, TableMsg>({ move a => .Menu(move a) })
+}
+
+fn table_row(k: Kit, t: DataTable, p: DataPage, f: TableFrame, slot: u64) -> zrowui_ui.View<TableMsg> {
+    let i = p.rows[slot]
+    let r = t.rows[i]
+    let key = r.id.clone()
+    let id = f.id
+    let muted = k.theme.muted_foreground
+    let selected = t.selected.contains(key)
+    let before = slot > 0u64 && t.selected.contains(t.rows[p.rows[slot - 1u64]].id)
+    let after = slot + 1u64 < p.rows.len() && t.selected.contains(t.rows[p.rows[slot + 1u64]].id)
+    let lit = key == t.highlight
+    let near = slot + 1u64 < p.rows.len() && t.rows[p.rows[slot + 1u64]].id == t.highlight && !t.highlight.is_empty()
+    let branch = p.branches.contains(i)
+    let open = branch && t.expanded.contains(key)
+    // What the row looks like as one opaque colour, for the cells that others slide under.
+    let paper = k.surface()
+    if selected { paper = over(paper, k.theme.active) }
+    if lit { paper = over(paper, k.theme.hover) }
+    let cells: Vec<zrowui_ui.View<TableMsg>> = []
+    if selected {
+        let a = if before { 0.0f32 } else { k.shape.bg }
+        let b = if after { 0.0f32 } else { k.shape.bg }
+        cells.push(zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().position(.Absolute).left(0.0f32).right(0.0f32).top(0.0f32).bottom(if after { 0.0f32 } else { 1.0f32 })
+            .border_radius_each(a, a, b, b).background_color(k.theme.active).pointer_events(.None), []).with_key("chosen")
+            .with_enter(zrowui_engine.EnterMotion.fade()).with_exit(exit_for(.Fast)))
+    }
+    if f.advanced {
+        let grip = zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().width(f.lead - half(24.0f32 * k.scale)).align_items(.End), if f.carry { [
+            icon<TableMsg>(.GripVertical, half(14.0f32 * k.scale), muted).merge_style(zrowui_ui.Style.new().opacity(0.0f32))
+                .when_group("row-$key", .Hovered, zrowui_ui.Style.new().opacity(1.0f32)).with_transition(tween(.Fast))] } else { [] })
+        let style = zrowui_ui.Style.new().width(f.lead).height(k.size.control).flex_shrink(0.0f32).align_items(.Center)
+        if f.pinned > 0u64 { style = style.position(.Sticky).left(0.0f32).z_index(2i32).background_color(paper) }
+        if selected || lit {
+            let a = if before && selected { 0.0f32 } else { k.shape.bg }
+            let b = if after && selected { 0.0f32 } else { k.shape.bg }
+            style = style.border_radius_each(a, 0.0f32, 0.0f32, b)
+        }
+        let lead = zrowui_ui.row<TableMsg>(style, [move grip,
+            table_checkbox(k, if selected { .Checked } else { .Empty }, "$id-check-$key", "Select row", .Select(key.clone())).with_focusable(false)])
+            .with_key("lead").with_transition(tween(.Fast))
+        if f.carry { lead = lead.draggable("$id-row", key).merge_style(zrowui_ui.Style.new().cursor(.Grab)) }
+        cells.push(move lead)
+    }
+    let ink = if f.advanced || selected || lit { k.theme.foreground } else { muted }
+    for at in 0u64..f.cols.len() {
+        let c = f.cols[at]
+        let parts: Vec<zrowui_ui.View<TableMsg>> = []
+        if at == 0u64 {
+            if r.depth > 0u64 { parts.push(zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().width(half(20.0f32 * k.scale) * r.depth.to_f32()).flex_shrink(0.0f32), [])) }
+            if branch {
+                let edge = half(20.0f32 * k.scale)
+                parts.push(zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().size(edge, edge).margin_xy(-4.0f32, 0.0f32).flex_shrink(0.0f32).align_items(.Center).justify_content(.Center)
+                    .border_radius(std.f32.min(k.shape.item, 6.0f32)).hover_bg(k.theme.active).cursor(.Pointer),
+                    [icon<TableMsg>(.ChevronRight, half(14.0f32 * k.scale), muted).merge_style(zrowui_ui.Style.new().rotate(if open { 90.0f32 } else { 0.0f32 })).with_transition(spring(.Fast))])
+                    .on_click(.Expand(key.clone())).with_focusable(false).with_ax_label(if open { "Collapse row" } else { "Expand row" })
+                    .with_state(.Expanded, open).with_test_id("$id-expand-$key"))
+            } else if !p.branches.is_empty() { parts.push(zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().width(half(12.0f32 * k.scale)).flex_shrink(0.0f32), [])) }
+        }
+        parts.push(table_value(k, t, f, i, c, ink))
+        let here = false
+        if t.cursor is .Some(cur) { here = f.advanced && cur.column == c && cur.id == key }
+        let editing = false
+        if t.editing is .Some(edit) {
+            if edit.column == c && edit.id == key { editing = true; parts.push(table_editor(k, t, f, edit)) }
+        }
+        if here && !editing {
+            parts.push(zrowui_ui.box_view<TableMsg>(overlay_inset().border(1.5f32, k.theme.focus).border_radius(std.f32.min(k.shape.item, 6.0f32)).pointer_events(.None), [])
+                .with_key("cursor"))
+        }
+        let cell = zrowui_ui.row<TableMsg>(table_track(k, t, f, at), move parts).with_key("c$c").with_ax_role(zrowui_core_ax.ROLE_CELL.to_u16())
+        if f.advanced {
+            cell = cell.on_click(.At(key.clone(), c)).with_focusable(false).on_double_click(.Edit(key.clone(), c)).with_test_id("$id-$key-$c").with_state(.Selected, here)
+            // A cell without words of its own still says what it is.
+            let words = if c < r.cells.len() { if r.cells[c] is .Flag(_) { "" } else { cell_shown(t.columns[c], r.cells[c]) } } else { "" }
+            if words.is_empty() { cell = cell.with_ax_label(t.columns[c].label) }
+        }
+        cells.push(table_pin(k, t, f, at, paper, move cell))
+    }
+    let quiet = selected || lit || near || after || slot + 1u64 == p.rows.len()
+    cells.push(zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().position(.Absolute).left(0.0f32).right(0.0f32).bottom(0.0f32).height(1.0f32)
+        .background_color(if quiet { zrowui_ui.transparent() } else { alpha_f(k.theme.foreground, 0.07f32) }).pointer_events(.None), []).with_key("rule").with_transition(tween(.Fast)))
+    if t.landing is .Row(target, below) {
+        if target == key { cells.push(table_line(k, false).merge_style(if below { zrowui_ui.Style.new().bottom(0.0f32) } else { zrowui_ui.Style.new().top(-1.0f32) })) }
+    }
+    let row = zrowui_ui.row<TableMsg>(zrowui_ui.Style.new().position(.Absolute).left(0.0f32).right(0.0f32).top(slot.to_f32() * f.row).height(f.row), move cells)
+        .group("row-$key").with_test_id("$id-row-$key").with_ax_role(zrowui_core_ax.ROLE_ROW.to_u16()).with_state(.Selected, selected)
+        .on_hover(.Highlight(key.clone())).on_hover_end(.Leave(key.clone()))
+    // Rows glide to their new places, but a row that comes in while scrolling stands where it is.
+    if t.fill.is_none() { row = row.with_layout_transition(spring(.Moderate)) }
+    if !f.advanced {
+        row = row.on_click(.Select(key.clone())).on_key("Space", .Select(key.clone())).on_key("Enter", .Select(key.clone()))
+            .on_focus(.Highlight(key.clone())).on_blur(.Leave(key.clone())).merge_style(zrowui_ui.Style.new().cursor(.Pointer))
+            .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, -1.0f32, k.theme.focus).border_radius(k.shape.bg))
+        if branch { row = row.on_key(if open { "ArrowLeft" } else { "ArrowRight" }, .Expand(key.clone())) }
+    }
+    if f.carry { row = row.drop_target("$id-row").on_drop(.DropRow(key.clone())).on_drag_over(.CarryOver(.Row(key.clone(), false))).on_drag_leave(.CarryLeave) }
+    row
+}
+
+/// Everything `table_row` shows or answers with. A row whose number is the same as in the last build is not built again.
+fn table_row_sig(t: DataTable, p: DataPage, f: TableFrame, slot: u64) -> zrowui_ui.Sig {
+    let i = p.rows[slot]
+    let r = t.rows[i]
+    let sig = f.sig.num(slot).text(r.id).num(r.depth).flag(p.branches.is_empty()).flag(p.branches.contains(i)).flag(t.expanded.contains(r.id))
+        .flag(slot + 1u64 == p.rows.len()).flag(t.selected.contains(r.id)).flag(r.id == t.highlight)
+    if slot > 0u64 { sig = sig.flag(t.selected.contains(t.rows[p.rows[slot - 1u64]].id)) }
+    if slot + 1u64 < p.rows.len() { let next = t.rows[p.rows[slot + 1u64]].id; sig = sig.flag(t.selected.contains(next)).flag(next == t.highlight) }
+    for c in f.cols {
+        if c >= r.cells.len() { sig = sig.num(9u64); continue }
+        match r.cells[c] {
+            .Empty => sig = sig.num(1u64)
+            .Text(s) => sig = sig.num(2u64).text(s)
+            .Number(n) => sig = sig.num(3u64).num(n.to_bits())
+            .Tags(tags) => { sig = sig.num(4u64).num(tags.len()); for tag in tags { sig = sig.text(tag) } }
+            .Flag(on) => sig = sig.num(5u64).flag(on)
+        }
+    }
+    if t.cursor is .Some(cur) { if cur.id == r.id { sig = sig.num(6u64).num(cur.column) } }
+    if t.landing is .Row(target, below) { if target == r.id { sig = sig.num(7u64).flag(below) } }
+    sig
+}
+
+/// The rows to build: all of a page, or those in sight and some around them.
+fn table_window(t: DataTable, count: u64, row: f32) -> (u64, u64) {
+    let .Some(height) = t.fill else { return (0u64, count) }
+    let seen = std.f32.max(height, t.view_height)
+    let top = std.f32.max(0.0f32, std.f32.min(t.scroll.1, count.to_f32() * row - seen))
+    let first = (top / row).to_u64()
+    let last = first + (seen / row).to_u64() + 2u64
+    (if first > SPARE_ROWS { first - SPARE_ROWS } else { 0u64 }, std.num.min(count, last + SPARE_ROWS))
+}
+
+fn table_message(k: Kit, t: DataTable, f: TableFrame) -> zrowui_ui.View<TableMsg> {
+    let filtered = t.has_active_filters() && !t.rows.is_empty()
+    let hint = if filtered && t.empty_text.is_empty() { "Remove a filter to see more." } else { t.empty_text }
+    let parts: Vec<zrowui_ui.View<TableMsg>> = [
+        zrowui_ui.text<TableMsg>(t.empty_title, text_style(k, .Body, k.theme.foreground).font_weight(600u16).text_align(.Center))
+    ]
+    if !hint.is_empty() { parts.push(text<TableMsg>(k, hint, .Body, k.theme.muted_foreground).merge_style(zrowui_ui.Style.new().text_align(.Center))) }
+    if filtered && f.advanced {
+        parts.push(button<TableMsg>(k, ButtonProps.new("Clear filters").with_variant(.Tertiary), .ClearFilters)
+            .merge_style(zrowui_ui.Style.new().align_self(.Center).margin_top(half(8.0f32 * k.scale))).with_test_id("${f.id}-empty-clear"))
+    }
+    zrowui_ui.col<TableMsg>(zrowui_ui.Style.new().min_height(f.row * 4.0f32).padding(k.size.control * 0.5f32).align_items(.Center).justify_content(.Center)
+        .gap(2.0f32), move parts).with_key("empty")
+}
+
+fn table_waiting(k: Kit, t: DataTable, f: TableFrame) -> zrowui_ui.View<TableMsg> {
+    let shares = [72.0f32, 56.0f32, 88.0f32, 64.0f32, 48.0f32, 80.0f32, 60.0f32]
+    let count = std.num.clamp(t.page_size, 3u64, 8u64)
+    let pulse = zrowui_ui.Keyframes.new(1600u32).repeat(.Infinite).stop(zrowui_ui.KeyframeStop.at(0.0f32).opacity(1.0f32))
+        .stop(zrowui_ui.KeyframeStop.at(0.5f32).opacity(0.45f32)).stop(zrowui_ui.KeyframeStop.at(1.0f32).opacity(1.0f32))
+    let rows: Vec<zrowui_ui.View<TableMsg>> = []
+    for n in 0u64..count {
+        let cells: Vec<zrowui_ui.View<TableMsg>> = []
+        if f.lead > 0.0f32 { cells.push(zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().width(f.lead).flex_shrink(0.0f32), [])) }
+        for at in 0u64..f.cols.len() {
+            cells.push(zrowui_ui.row<TableMsg>(table_track(k, t, f, at), [
+                zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().height(half(10.0f32 * k.scale)).width_pct(shares[(n * 3u64 + at) % 7u64])
+                    .border_radius(3.0f32).background_color(k.theme.active), [])]))
+        }
+        rows.push(zrowui_ui.row<TableMsg>(zrowui_ui.Style.new().height(f.row).align_items(.Center), move cells))
+    }
+    zrowui_ui.col<TableMsg>(zrowui_ui.Style.new(), move rows).with_keyframes(move pulse).with_key("waiting").with_ax_label("Loading rows").with_state(.Busy, true)
+}
+
+fn table_grid_keys(t: DataTable, f: TableFrame, move v: zrowui_ui.View<TableMsg>) -> zrowui_ui.View<TableMsg> {
+    let grid = v
+    if t.editing.is_some() { return grid }
+    grid = grid.on_key("ArrowUp", .Move(0i32, -1i32, false)).on_key("ArrowDown", .Move(0i32, 1i32, false))
+        .on_key("ArrowLeft", .Move(-1i32, 0i32, false)).on_key("ArrowRight", .Move(1i32, 0i32, false))
+        .on_key("Shift+ArrowUp", .Move(0i32, -1i32, true)).on_key("Shift+ArrowDown", .Move(0i32, 1i32, true))
+        .on_key("PageUp", .Move(0i32, -10i32, false)).on_key("PageDown", .Move(0i32, 10i32, false))
+        .on_key("Home", .Edge(false, false)).on_key("End", .Edge(true, false))
+        .on_key("Mod+Home", .Edge(false, true)).on_key("Mod+End", .Edge(true, true))
+        .on_key("Enter", .OpenCell).on_key("F2", .OpenCell).on_key("Space", .SelectCursor).on_key("Mod+A", .All)
+    if t.cursor.is_some() || !t.selected.is_empty() { grid = grid.on_key("Escape", .Escape) }
+    if f.carry { if t.cursor is .Some(cur) {
+        grid = grid.on_key("Alt+ArrowUp", .MoveRow(cur.id.clone(), false)).on_key("Alt+ArrowDown", .MoveRow(cur.id.clone(), true))
+    } }
+    grid
+}
+
+/// The node that has the focus while the keyboard is on the cells, over the cell it is on.
+fn table_holder(k: Kit, t: DataTable, p: DataPage, f: TableFrame, slot: Option<u64>) -> Vec<zrowui_ui.View<TableMsg>> {
+    let place = zrowui_ui.Style.new().position(.Absolute).pointer_events(.None)
+    let label = "Cells"
+    let first = true
+    let last = true
+    if slot is .Some(n) {
+        if t.cursor is .Some(cur) {
+            let x = f.lead
+            for at in 0u64..f.cols.len() {
+                let wide = std.f32.max(f.mins[at], t.measured[f.cols[at]])
+                if f.cols[at] == cur.column { place = place.left(x).size(wide, k.size.control); break }
+                x += wide
+            }
+            place = place.top(n.to_f32() * f.row)
+            let r = t.rows[p.rows[n]]
+            if cur.column < r.cells.len() { label = "${t.columns[cur.column].label}: ${cell_shown(t.columns[cur.column], r.cells[cur.column])}" }
+            first = n == 0u64 && cur.column == f.cols[0]
+            last = n + 1u64 == p.rows.len() && cur.column == f.cols[f.cols.len() - 1u64]
+        }
+    } else { place = place.left(0.0f32).top(0.0f32).size(1.0f32, 1.0f32) }
+    let holder = zrowui_ui.box_view<TableMsg>(place, []).with_key("hold-${t.grabs}").with_test_id("${f.id}-grid").with_ax_label(label).with_focusable(true)
+        .with_ax_role(zrowui_core_ax.ROLE_CELL.to_u16()).on_focus(.FocusGrid).on_blur(.BlurGrid)
+    if t.active { holder = holder.autofocus() }
+    if t.editing.is_none() { holder = holder.on_text_input(.Type) }
+    let out: Vec<zrowui_ui.View<TableMsg>> = []
+    // At the ends Tab leaves the table.
+    if t.active && !first { out.push(table_stop(false, .NextCell(true))) }
+    out.push(move holder)
+    if t.active && !last { out.push(table_stop(true, .NextCell(false))) }
+    out
+}
+
+fn table_body(k: Kit, t: DataTable, p: DataPage, id: str, advanced: bool, mut parts: zrowui_ui.KeptParts) -> zrowui_ui.View<TableMsg> {
+    let f = table_frame(k, t, p, id, advanced)
+    let head_key = "$id-h"
+    let kids: Vec<zrowui_ui.View<TableMsg>> = [if parts.keeps(head_key, table_head_sig(t, p, f)) { zrowui_ui.kept<TableMsg>(head_key) }
+        else { table_head(k, t, p, f).with_key(head_key) }]
+    if t.loading { kids.push(table_waiting(k, t, f)) }
+    else if p.rows.is_empty() { kids.push(table_message(k, t, f)) }
+    else {
+        let count = p.rows.len()
+        let (first, last) = table_window(t, count, f.row)
+        let slot: Option<u64> = if advanced { data_cursor_slot(t, p) } else { .None }
+        let rows: Vec<zrowui_ui.View<TableMsg>> = []
+        for n in first..last {
+            if t.rows[p.rows[n]].id != t.highlight || t.highlight.is_empty() { continue }
+            rows.push(zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().position(.Absolute).left(0.0f32).right(0.0f32).top(n.to_f32() * f.row).height(k.size.control)
+                .background_color(k.theme.hover).border_radius(k.shape.bg).pointer_events(.None), []).with_key("$id-light").with_test_id("$id-light")
+                .with_transition(spring(.Fast).only(zrowui_engine.MOTION_LAYOUT | zrowui_engine.MOTION_OPACITY))
+                .with_enter(zrowui_engine.EnterMotion.fade()).with_exit(exit_for(.Fast)))
+        }
+        if slot is .Some(n) {
+            if t.cursor is .Some(cur) {
+                // What has to be in sight: the cell, and the room that the header and the pinned columns cover.
+                let x = f.lead
+                let w = 0.0f32
+                let covered = f.lead
+                for at in 0u64..f.cols.len() {
+                    let wide = std.f32.max(f.mins[at], t.measured[f.cols[at]])
+                    if at < f.pinned { covered += wide }
+                    if f.cols[at] == cur.column { w = wide; break }
+                    x += wide
+                }
+                let head = if t.fill.is_some() { f.row } else { 0.0f32 }
+                let from = std.f32.max(0.0f32, x - (if f.pinned > 0u64 { covered } else { f.lead }))
+                rows.push(zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().position(.Absolute).left(from).top(n.to_f32() * f.row - head)
+                    .size(x + w - from, f.row + head).pointer_events(.None), []).with_key("sight-$n-${cur.column}").keep_in_view(true))
+            }
+        }
+        let edited = ""
+        if t.editing is .Some(edit) { edited = edit.id.clone() }
+        for n in first..last + 1u64 {
+            let at = n
+            if n == last {
+                // The row with the keyboard is there even when it is scrolled away.
+                let .Some(own) = slot else { break }
+                if own >= first && own < last { break }
+                at = own
+            }
+            let row_id = t.rows[p.rows[at]].id
+            let key = "$id-r-$row_id"
+            let same = parts.keeps(key, table_row_sig(t, p, f, at))
+            rows.push(if same && row_id != edited { zrowui_ui.kept<TableMsg>(key) } else { table_row(k, t, p, f, at).with_key(key) })
+        }
+        if advanced && t.editing.is_none() && !f.cols.is_empty() { let held = table_holder(k, t, p, f, slot); for v in move held { rows.push(v) } }
+        let body = zrowui_ui.box_view<TableMsg>(zrowui_ui.Style.new().height(count.to_f32() * f.row).flex_shrink(0.0f32), move rows)
+            .with_key("rows").with_ax_role(zrowui_core_ax.ROLE_ROW_GROUP.to_u16())
+        if advanced { body = table_grid_keys(t, f, move body).with_ax_label("Rows") } else { body = body.roving(.Vertical) }
+        kids.push(move body)
+    }
+    let grid = zrowui_ui.col<TableMsg>(zrowui_ui.Style.new().width_pct(100.0f32).min_width(f.width).flex_shrink(0.0f32), move kids)
+        .with_ax_role(if advanced { zrowui_core_ax.ROLE_GRID.to_u16() } else { zrowui_core_ax.ROLE_TABLE.to_u16() })
+    let props = ScrollAreaProps { axes: if t.fill.is_some() { .Both } else { .X }, fades: false, fade_reach: 0.0f32, bars: true, follow_end: false }
+    let room = zrowui_ui.Style.new().width_pct(100.0f32)
+    if t.fill is .Some(height) { room = room.height(half(height * k.scale)) }
+    let area = scroll_area<TableMsg>(k, props, room, [move grid]).with_test_id("$id-scroll").with_focusable(false)
+    if t.fill.is_some() || f.pinned > 0u64 { area = area.on_scroll(.Scrolled) }
+    area
+}
+
+/// A plain table: click a row to select it, a sortable header to sort.
+pub fn table<Msg>(k: Kit, t: DataTable, id: str, wrap: fn(move TableMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let parts = zrowui_ui.KeptParts.new()
+    if t.is_remembered() { if t.cache is .Some(c) { return table_body(k, t, c.page, id, false, mut parts).map<TableMsg, Msg>(wrap) } }
+    table_body(k, t, t.compute(), id, false, mut parts).map<TableMsg, Msg>(wrap)
+}

@@ -1,0 +1,37 @@
+namespace zrowui_fluidkit
+
+fn choice_tab<Msg: std.Clone>(k: Kit, p: ChoiceGroupProps<Msg>, item: ChoiceItem<Msg>, segment: bool) -> zrowui_ui.View<Msg> {
+    let kids: Vec<zrowui_ui.View<Msg>> = []
+    if item.selected {
+        let color = if segment { k.above(1u32).surface() } else { k.theme.active }
+        kids.push(choice_layer<Msg>("${p.id}-selection", k.shape.bg, color, .Moderate))
+    }
+    choice_hover_layer<Msg>(k, p, item, mut kids)
+    let ink = if item.selected || p.hot == item.id { k.theme.foreground } else if segment { quiet_on(k.theme, over(k.surface(), k.theme.hover)) } else { k.theme.muted_foreground }
+    if item.glyph is .Some(name) { kids.push(thickening_icon<Msg>(name, k.size.icon, ink, item.selected, "").with_key("glyph")) }
+    let collapsed = p.active_label && item.glyph.is_some() && !item.selected
+    if !collapsed {
+        kids.push(weight_label<Msg>(k, item.label, .Body, ink, item.selected).with_key("label"))
+    }
+    let h = if segment { k.size.segment_item } else { k.size.control }
+    let style = zrowui_ui.Style.new().height(h).padding_xy(k.size.px, 0.0f32).border_radius(k.shape.bg)
+        .align_items(.Center).justify_content(.Center).gap(k.size.gap).flex_shrink(0.0f32).cursor(.Pointer)
+    if p.stretch { style = style.flex_grow(1.0f32).flex_basis(0.0f32) }
+    let row = zrowui_ui.row<Msg>(style, move kids).with_state(.Selected, item.selected)
+    // Only a strip that scrolls sideways has a place to bring the tab to. A segmented control would move the page.
+    if !segment { row = row.keep_in_view(item.selected) }
+    let v = choice_action<Msg>(k, p, item, move row, "tab", segment)
+    if collapsed { v = v.tooltip(item.label, zrowui_ui.AnchoredPlacement.above().offset(8.0f32 * k.scale)) }
+    if p.active_label { v = v.with_layout_transition(spring(.Moderate)) }
+    v
+}
+
+pub fn segmented<Msg: std.Clone>(k: Kit, p: ChoiceGroupProps<Msg>, items: Vec<ChoiceItem<Msg>>) -> zrowui_ui.View<Msg> {
+    let pad = k.size.segment_pad
+    let style = zrowui_ui.Style.new().padding(pad).height(k.size.control).background_color(k.theme.hover)
+        .border_radius(if k.shape.variant is .Sharp { k.shape.bg } else { k.shape.bg + pad })
+    if !p.stretch { style = style.align_self(.Start) }
+    let kids = [choice_tab<Msg>(k, p, items[i], true) for i in 0u64..items.len()]
+    zrowui_ui.row<Msg>(style, move kids).with_ax_label(p.label).with_test_id(p.id)
+        .with_ax_role(zrowui_core_ax.ROLE_TAB_LIST.to_u16()).roving(.Both)
+}

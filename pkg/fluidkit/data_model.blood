@@ -1,0 +1,602 @@
+namespace zrowui_fluidkit
+
+pub enum DataCellValue {
+    Empty
+    Text(str)
+    Number(f64)
+    Tags(Vec<str>)
+    Flag(bool)
+}
+
+/// The shortest writing that reads back as the same number, without a needless ".0".
+fn plain_number(n: f64) -> str {
+    let s = "$n"
+    if s.ends_with(".0") { s[0u64..s.len() - 2u64].clone() } else { s }
+}
+
+pub fn cell_text(value: DataCellValue) -> str {
+    match value {
+        .Empty => ""
+        .Text(t) => t.clone()
+        .Number(n) => plain_number(n)
+        .Tags(tags) => std.text.join(tags, " ")
+        .Flag(on) => if on { "Yes" } else { "No" }
+    }
+}
+
+pub enum DataEditor {
+    ReadOnly
+    Text
+    Number
+    Date
+    Link
+    Tags
+    Select(Vec<str>)
+    Checkbox
+}
+
+/// How a number is written: a mark before it, decimals and a mark after it.
+@derive(Eq)
+pub struct NumberLook {
+    pub before: str
+    pub decimals: u32
+    pub after: str
+    /// Writes 2.5 as 2.50.
+    pub padded: bool
+}
+
+@derive(Copy, Eq)
+pub enum TableAlign { Left, Center, Right }
+
+pub struct TableColumn {
+    pub key: str
+    pub label: str
+    pub width: f32
+    pub flex: f32
+    pub align: TableAlign
+    pub sortable: bool
+    pub hideable: bool
+    pub icon: Option<IconName>
+    pub editor: DataEditor
+    pub number: NumberLook
+    pub tones: Vec<(str, BadgeTone)>
+}
+
+pub fn TableColumn.new(key: str, label: str) -> TableColumn {
+    TableColumn { key: key.clone(), label: label.clone(), width: 0.0f32, flex: 1.0f32, align: .Left,
+        sortable: false, hideable: true, icon: .None, editor: .ReadOnly,
+        number: NumberLook { before: "", decimals: MAX_DECIMALS, after: "", padded: false }, tones: [] }
+}
+
+pub fn TableColumn.with_width(move c: TableColumn, width: f32) -> TableColumn { c.width = width; c }
+pub fn TableColumn.with_flex(move c: TableColumn, flex: f32) -> TableColumn { c.flex = flex; c.width = 0.0f32; c }
+pub fn TableColumn.with_align(move c: TableColumn, align: TableAlign) -> TableColumn { c.align = align; c }
+pub fn TableColumn.with_sort(move c: TableColumn) -> TableColumn { c.sortable = true; c }
+pub fn TableColumn.with_editor(move c: TableColumn, move editor: DataEditor) -> TableColumn { c.editor = move editor; c }
+
+pub fn TableColumn.with_icon(move c: TableColumn, name: IconName) -> TableColumn { c.icon = .Some(name); c }
+pub fn TableColumn.with_fixed(move c: TableColumn) -> TableColumn { c.hideable = false; c }
+/// Numbers get thousands separators, `before` and `after`, and at most this many decimals.
+pub fn TableColumn.with_number(move c: TableColumn, before: str, decimals: u32, after: str) -> TableColumn {
+    c.number = NumberLook { before: before.clone(), decimals: decimals, after: after.clone(), padded: false }
+    c.align = .Right
+    c
+}
+/// Always writes all decimals, as prices do.
+pub fn TableColumn.with_padded_decimals(move c: TableColumn) -> TableColumn { c.number.padded = true; c }
+/// Shows this value of a list as a badge of its own colour.
+pub fn TableColumn.with_tone(move c: TableColumn, value: str, tone: BadgeTone) -> TableColumn { c.tones.push((value.clone(), tone)); c }
+
+/// Rows are in preorder. Depth zero starts a new root. IDs must be unique and nonempty.
+pub struct DataRow {
+    pub id: str
+    pub cells: Vec<DataCellValue>
+    pub depth: u64
+}
+
+pub fn DataRow.new(id: str, move cells: Vec<DataCellValue>) -> DataRow {
+    DataRow { id: id.clone(), cells: move cells, depth: 0u64 }
+}
+
+pub fn DataRow.with_depth(move r: DataRow, depth: u64) -> DataRow { r.depth = depth; r }
+
+@derive(Copy, Eq)
+pub enum DataTextOp { Contains, Excludes, Starts, Ends, Is, IsNot, Empty, NotEmpty }
+
+const TEXT_OPS: [DataTextOp; 8] = [.Contains, .Excludes, .Is, .IsNot, .Starts, .Ends, .Empty, .NotEmpty]
+
+pub fn DataTextOp.label(op: DataTextOp) -> str {
+    match op {
+        .Contains => "contains", .Excludes => "does not contain", .Is => "is", .IsNot => "is not",
+        .Starts => "starts with", .Ends => "ends with", .Empty => "is empty", .NotEmpty => "is not empty",
+    }
+}
+
+fn DataTextOp.rank(op: DataTextOp) -> u64 {
+    for i in 0u64..TEXT_OPS.len() { if TEXT_OPS[i] == op { return i } }
+    0u64
+}
+
+@derive(Copy, Eq)
+pub enum DataDateOp { Before, After, Between }
+
+pub enum DataFilter {
+    Any
+    Text(DataTextOp, str)
+    Number(Option<f64>, Option<f64>)
+    Date(DataDateOp, str, str)
+    Options(Vec<str>, bool)
+}
+
+fn data_number(s: str) -> Option<f64> {
+    let parsed: Option<f64> = try std.num.parse_f64(s.trim())
+    if parsed is .Some(n) { if std.f64.is_finite(n) { return .Some(n) } }
+    .None
+}
+
+pub fn matches_data_filter(value: DataCellValue, filter: DataFilter) -> bool {
+    match filter {
+        .Any => true
+        .Text(op, query) => {
+            let t = cell_text(value).trim().lower()
+            if op == .Empty { return t.is_empty() }
+            if op == .NotEmpty { return !t.is_empty() }
+            let q = query.trim().lower()
+            if q.is_empty() { return true }
+            match op {
+                .Is => t == q
+                .IsNot => t != q
+                .Starts => t.starts_with(q)
+                .Ends => t.ends_with(q)
+                .Excludes => !t.contains(q)
+                _ => t.contains(q)
+            }
+        }
+        .Number(lo, hi) => {
+            if lo.is_none() && hi.is_none() { return true }
+            if data_number(cell_text(value)) is .Some(n) {
+                if lo is .Some(a) { if n < a { return false } }
+                if hi is .Some(b) { if n > b { return false } }
+                return true
+            }
+            false
+        }
+        .Date(op, start, end) => {
+            let raw = cell_text(value).trim()
+            let day = if raw.len() > 10u64 && raw.is_char_boundary(10u64) { raw[0u64..10u64].clone() } else { raw.clone() }
+            match op {
+                .Before => end.is_empty() || (!day.is_empty() && day < end)
+                .After => start.is_empty() || day > start
+                .Between => (start.is_empty() || day >= start) && (end.is_empty() || (!day.is_empty() && day <= end))
+            }
+        }
+        .Options(values, exclude) => {
+            if values.is_empty() { return true }
+            if value is .Tags(tags) {
+                for tag in tags { if values.contains(tag) { return !exclude } }
+                return exclude
+            }
+            values.contains(cell_text(value)) != exclude
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SortDirection { Asc, Desc }
+
+@derive(Copy, Eq)
+pub struct TableSort {
+    pub column: u64
+    pub direction: SortDirection
+}
+
+/// Every column number addresses the original schema, never a visible slot.
+pub struct DataTableView {
+    pub search: str
+    pub search_column: Option<u64>
+    pub sort: Option<TableSort>
+    /// Decides between rows that `sort` finds equal, the first one first.
+    pub then_by: Vec<TableSort>
+    pub filters: Vec<DataFilter>
+    pub hidden: Vec<u64>
+    pub order: Vec<u64>
+    pub widths: Vec<f32>
+    /// This many of the first visible columns stay when the table scrolls sideways.
+    pub pinned: u64
+}
+
+pub fn DataTableView.new(count: u64) -> DataTableView {
+    let v = DataTableView { search: "", search_column: .None, sort: .None, then_by: [], filters: [], hidden: [], order: [], widths: [], pinned: 0u64 }
+    for i in 0u64..count {
+        v.order.push(i)
+        v.widths.push(0.0f32)
+        v.filters.push(.Any)
+    }
+    v
+}
+
+pub struct DataSavedView {
+    pub name: str
+    pub view: DataTableView
+}
+
+pub struct DataEdit {
+    pub id: str
+    pub column: u64
+    pub draft: str
+    pub error: str
+    pub calendar: Option<DatePicker>
+}
+
+/// The cell the keyboard is on.
+pub struct DataCursor {
+    pub id: str
+    pub column: u64
+}
+
+/// The one list that is open. The numbers are columns.
+@derive(Copy, Eq, Show)
+pub enum DataMenu { Closed, Column(u64), Columns, PageSize, AddFilter, FilterRule(u64), Cell }
+
+/// Where a carried row or column would land.
+@derive(Eq)
+pub enum DataLanding { Nowhere, Column(u64), Row(str, bool) }
+
+struct DataResize {
+    column: u64
+    x: f32
+    width: f32
+}
+
+struct DataCache {
+    sig: u64
+    /// `picks` and the number of selected rows when `page.checked` was counted.
+    picked: (u64, u64)
+    page: DataPage
+}
+
+pub enum DataPanel { Closed, Columns, Filters, Save(str) }
+
+pub struct DataTable {
+    pub columns: Vec<TableColumn>
+    pub rows: Vec<DataRow>
+    pub view: DataTableView
+    pub views: Vec<DataSavedView>
+    pub page: u64
+    pub page_size: u64
+    pub selected: Set<str>
+    pub expanded: Set<str>
+    pub anchor: str
+    pub highlight: str
+    pub editing: Option<DataEdit>
+    pub panel: DataPanel
+    pub cursor: Option<DataCursor>
+    /// The height of the body. With it the table shows all rows in one scroller instead of pages, and builds only those in sight.
+    pub fill: Option<f32>
+    /// Rows can be carried and columns moved.
+    pub reorder: bool
+    pub loading: bool
+    pub empty_title: str
+    pub empty_text: str
+    pub menu: DataMenu
+    /// The column whose filter is open.
+    pub filtering: Option<u64>
+    pub landing: DataLanding
+    /// For typed dates without a year, `today` and the calendar of a date cell.
+    pub today: Option<Date>
+    list: MenuState
+    filter_drafts: (str, str)
+    resizing: Option<DataResize>
+    /// Column widths as laid out, 0 when not reported.
+    measured: Vec<f32>
+    scroll: (f32, f32)
+    view_height: f32
+    /// Grows with every change that `update_data_table` makes to the rows.
+    revision: u64
+    /// Grows with every change of the selection.
+    picks: u64
+    /// The keyboard is on the cells.
+    active: bool
+    /// Grows when the cells take the keyboard back.
+    grabs: u64
+    cache: Option<DataCache>
+}
+
+pub fn DataTable.new(move columns: Vec<TableColumn>, move rows: Vec<DataRow>) -> DataTable {
+    let view = DataTableView.new(columns.len())
+    let measured = [0.0f32 for _ in 0u64..columns.len()]
+    DataTable { columns: move columns, rows: move rows, view: move view, views: [], page: 0u64, page_size: 10u64,
+        selected: Set.new<str>(), expanded: Set.new<str>(), anchor: "", highlight: "", editing: .None, panel: .Closed,
+        cursor: .None, fill: .None, reorder: true, loading: false, empty_title: "No matching rows", empty_text: "",
+        menu: .Closed, filtering: .None, landing: .Nowhere, today: .None, list: MenuState.new(), filter_drafts: ("", ""), resizing: .None,
+        measured: move measured, scroll: (0.0f32, 0.0f32), view_height: 0.0f32, revision: 0u64, picks: 0u64, active: false, grabs: 0u64, cache: .None }
+}
+
+pub fn DataTable.with_fill(move t: DataTable, height: f32) -> DataTable { t.fill = .Some(height); t }
+pub fn DataTable.with_pinned(move t: DataTable, columns: u64) -> DataTable { t.view.pinned = columns; t }
+pub fn DataTable.with_reorder(move t: DataTable, on: bool) -> DataTable { t.reorder = on; t }
+pub fn DataTable.with_loading(move t: DataTable, on: bool) -> DataTable { t.loading = on; t }
+pub fn DataTable.with_empty(move t: DataTable, title: str, text: str) -> DataTable { t.empty_title = title.clone(); t.empty_text = text.clone(); t }
+
+pub fn DataTable.visible_columns(t: DataTable) -> Vec<u64> {
+    let cols: Vec<u64> = []
+    for c in t.view.order {
+        if c < t.columns.len() && !t.view.hidden.contains(c) && !cols.contains(c) { cols.push(c) }
+    }
+    cols
+}
+
+pub fn DataTable.first_editable_column(t: DataTable) -> Option<u64> {
+    for c in t.visible_columns() {
+        let editable = match t.columns[c].editor { .ReadOnly => false, _ => true }
+        if editable { return .Some(c) }
+    }
+    .None
+}
+
+pub fn data_filter_text(filter: DataFilter) -> str {
+    match filter {
+        .Text(_, q) => q.clone()
+        _ => ""
+    }
+}
+
+/// Whether the filter can leave a row out.
+pub fn DataFilter.is_active(f: DataFilter) -> bool {
+    match f {
+        .Any => false
+        .Text(op, q) => op == .Empty || op == .NotEmpty || !q.trim().is_empty()
+        .Number(lo, hi) => lo.is_some() || hi.is_some()
+        .Date(_, a, b) => !a.is_empty() || !b.is_empty()
+        .Options(values, _) => !values.is_empty()
+    }
+}
+
+fn data_str_vec_eq(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+fn data_u64_vec_eq(a: Vec<u64>, b: Vec<u64>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+fn data_opt_f64_eq(a: Option<f64>, b: Option<f64>) -> bool {
+    match a {
+        .None => b.is_none()
+        .Some(x) => match b {
+            .Some(y) => x == y
+            .None => false
+        }
+    }
+}
+
+fn data_filter_eq(a: DataFilter, b: DataFilter) -> bool {
+    match a {
+        .Any => match b { .Any => true, _ => false }
+        .Text(ao, aq) => match b { .Text(bo, bq) => ao == bo && aq == bq, _ => false }
+        .Number(alo, ahi) => match b { .Number(blo, bhi) => data_opt_f64_eq(alo, blo) && data_opt_f64_eq(ahi, bhi), _ => false }
+        .Date(ao, as0, ae) => match b { .Date(bo, bs0, be) => ao == bo && as0 == bs0 && ae == be, _ => false }
+        .Options(av, ax) => match b { .Options(bv, bx) => ax == bx && data_str_vec_eq(av, bv), _ => false }
+    }
+}
+
+fn data_views_equal(a: DataTableView, b: DataTableView) -> bool {
+    if a.search != b.search || a.search_column != b.search_column || a.sort != b.sort { return false }
+    if a.pinned != b.pinned || a.then_by.len() != b.then_by.len() { return false }
+    for i in 0u64..a.then_by.len() { if a.then_by[i] != b.then_by[i] { return false } }
+    if !data_u64_vec_eq(a.hidden, b.hidden) || !data_u64_vec_eq(a.order, b.order) { return false }
+    if a.filters.len() != b.filters.len() { return false }
+    for i in 0u64..a.filters.len() {
+        if !data_filter_eq(a.filters[i], b.filters[i]) { return false }
+    }
+    true
+}
+
+pub fn DataTable.active_filter_count(t: DataTable) -> u64 {
+    let n = if !t.view.search.trim().is_empty() { 1u64 } else { 0u64 }
+    for f in t.view.filters {
+        if f.is_active() { n += 1u64 }
+    }
+    n
+}
+
+pub fn DataTable.has_active_filters(t: DataTable) -> bool {
+    t.active_filter_count() > 0u64
+}
+
+pub fn DataTable.is_view_active(t: DataTable, index: u64) -> bool {
+    if index >= t.views.len() { return false }
+    data_views_equal(t.view, t.views[index].view)
+}
+
+pub fn DataTable.editor_placeholder(t: DataTable, c: u64) -> str {
+    if c >= t.columns.len() { return "" }
+    match t.columns[c].editor {
+        .Date => "YYYY-MM-DD"
+        .Tags => "tag1, tag2"
+        .Link => "https://..."
+        .Number => "Number"
+        _ => t.columns[c].label.clone()
+    }
+}
+
+pub struct DataPage {
+    pub index: u64
+    pub count: u64
+    pub roots: u64
+    pub filtered: Vec<u64>
+    pub rows: Vec<u64>
+    pub branches: Set<u64>
+    pub checked: u64
+}
+
+fn data_row_matches(t: DataTable, row: DataRow, query: str) -> bool {
+    let found = query.is_empty()
+    for c in 0u64..t.columns.len() {
+        let filter = t.view.filters[c]
+        if c >= row.cells.len() {
+            if !matches_data_filter(.Empty, filter) { return false }
+            continue
+        }
+        if !matches_data_filter(row.cells[c], filter) { return false }
+        if !found && (t.view.search_column.is_none() || t.view.search_column == .Some(c)) {
+            found = cell_text(row.cells[c]).lower().contains(query)
+        }
+    }
+    found
+}
+
+/// A cell made ready for sorting, so that a comparison makes no text.
+struct SortKey {
+    missing: bool
+    number: Option<f64>
+    text: str
+}
+
+fn sort_key(row: DataRow, c: u64) -> SortKey {
+    if c >= row.cells.len() { return SortKey { missing: true, number: .None, text: "" } }
+    let number: Option<f64> = if row.cells[c] is .Number(n) { .Some(n) } else { .None }
+    SortKey { missing: false, number: number, text: if number.is_some() { "" } else { cell_text(row.cells[c]).lower() } }
+}
+
+fn SortKey.order(a: SortKey, b: SortKey) -> std.Ordering {
+    if a.missing || b.missing { return if a.missing && b.missing { .Equal } else if a.missing { .Less } else { .Greater } }
+    if a.number is .Some(x) {
+        if b.number is .Some(y) { return if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+        return "$x".cmp(b.text)
+    }
+    if b.number is .Some(y) { return a.text.cmp("$y") }
+    a.text.cmp(b.text)
+}
+
+/// Rows that compare equal keep the order they have in the table.
+fn data_sort(t: DataTable, mut rows: Vec<u64>) {
+    let sorts: Vec<TableSort> = []
+    if t.view.sort is .Some(first) { sorts.push(first) }
+    for s in t.view.then_by { sorts.push(s) }
+    if sorts.is_empty() || rows.len() < 2u64 { return }
+    let keys = [[sort_key(t.rows[i], s.column) for i in rows] for s in sorts]
+    let places = [i for i in 0u64..rows.len()]
+    places.sort_by(|a: u64, b: u64| -> std.Ordering {
+        for s in 0u64..sorts.len() {
+            let order = if sorts[s].direction == .Asc { keys[s][a].order(keys[s][b]) } else { keys[s][b].order(keys[s][a]) }
+            if !(order is .Equal) { return order }
+        }
+        a.cmp(b)
+    })
+    rows = [rows[i] for i in places]
+}
+
+fn data_siblings(t: DataTable, query: str, mut cursor: u64, mut children: Vec<Vec<u64>>, mut p: DataPage) -> Vec<u64> {
+    let kept: Vec<u64> = []
+    let depth = t.rows[cursor].depth
+    while cursor < t.rows.len() && t.rows[cursor].depth == depth {
+        let i = cursor
+        cursor += 1u64
+        if cursor < t.rows.len() && t.rows[cursor].depth > depth {
+            let sub = data_siblings(t, query, mut cursor, mut children, mut p)
+            if !sub.is_empty() { let _ = p.branches.insert(i) }
+            children[i] = move sub
+        }
+        if !children[i].is_empty() || data_row_matches(t, t.rows[i], query) {
+            kept.push(i)
+            p.filtered.push(i)
+            if t.selected.contains(t.rows[i].id) { p.checked += 1u64 }
+        }
+    }
+    data_sort(t, mut kept)
+    kept
+}
+
+fn data_expand(t: DataTable, i: u64, children: Vec<Vec<u64>>, mut rows: Vec<u64>) {
+    rows.push(i)
+    if t.expanded.contains(t.rows[i].id) {
+        for child in children[i] { data_expand(t, child, children, mut rows) }
+    }
+}
+
+/// Everything the projection depends on but the cells themselves, for which `revision` stands.
+fn DataTable.page_sig(t: DataTable) -> u64 {
+    let sig = zrowui_ui.Sig.new().num(t.revision).num(t.rows.len()).num(t.page).num(t.page_size).num(t.expanded.len())
+        .flag(t.fill.is_some()).text(t.view.search).num(t.view.search_column ?? t.columns.len())
+    if t.view.sort is .Some(s) { sig = sig.num(s.column + 1u64).flag(s.direction == .Asc) }
+    for s in t.view.then_by { sig = sig.num(s.column + 1u64).flag(s.direction == .Asc) }
+    for f in t.view.filters {
+        match f {
+            .Any => sig = sig.num(0u64)
+            .Text(op, q) => sig = sig.num(1u64 + op.rank()).text(q)
+            .Number(lo, hi) => sig = sig.num(20u64).flag(lo.is_some()).num((lo ?? 0.0f64).to_bits()).flag(hi.is_some()).num((hi ?? 0.0f64).to_bits())
+            .Date(op, a, b) => sig = sig.num(match op { .Before => 21u64, .After => 22u64, .Between => 23u64 }).text(a).text(b)
+            .Options(values, exclude) => { sig = sig.num(24u64).flag(exclude); for v in values { sig = sig.text(v) } }
+        }
+    }
+    sig.word
+}
+
+/// From this many rows on `update_data_table` keeps the projection for the views to come. After changing the cells of such a table
+/// by hand, call `touch`.
+const CACHE_FROM: u64 = 200u64
+
+pub fn DataTable.touch(mut t: DataTable) {
+    t.revision += 1u64
+    t.cache = .None
+}
+
+fn DataTable.remember(mut t: DataTable) {
+    if t.rows.len() < CACHE_FROM { t.cache = .None; return }
+    let sig = t.page_sig()
+    let picked = (t.picks, t.selected.len())
+    if t.cache is .Some(c) { if c.sig == sig && c.picked == picked { return } }
+    let old = t.cache.take()
+    if move old is .Some(c) {
+        if c.sig == sig {
+            // Only the selection changed, so the rows and their order stand.
+            let page = move c.page
+            page.checked = t.count_checked(page.filtered)
+            t.cache = .Some(DataCache { sig: sig, picked: picked, page: move page })
+            return
+        }
+    }
+    t.cache = .Some(DataCache { sig: sig, picked: picked, page: t.compute() })
+}
+
+fn DataTable.count_checked(t: DataTable, filtered: Vec<u64>) -> u64 {
+    if t.selected.is_empty() { return 0u64 }
+    let n = 0u64
+    for i in filtered { if t.selected.contains(t.rows[i].id) { n += 1u64 } }
+    n
+}
+
+/// The kept projection, when nothing it depends on has changed.
+fn DataTable.is_remembered(t: DataTable) -> bool {
+    if t.cache is .Some(c) { return c.picked == (t.picks, t.selected.len()) && c.sig == t.page_sig() }
+    false
+}
+
+/// Filter descendants first, sort siblings, page roots, then open branches.
+pub fn DataTable.project(t: DataTable) -> DataPage {
+    if t.is_remembered() { if t.cache is .Some(c) { return c.page.clone() } }
+    t.compute()
+}
+
+fn DataTable.compute(t: DataTable) -> DataPage {
+    let p = DataPage { index: 0u64, count: 1u64, roots: 0u64, filtered: [], rows: [], branches: Set.new<u64>(), checked: 0u64 }
+    if t.rows.is_empty() { return p }
+    let children: Vec<Vec<u64>> = [[] for _ in 0u64..t.rows.len()]
+    let cursor = 0u64
+    let roots = data_siblings(t, t.view.search.trim().lower(), mut cursor, mut children, mut p)
+    let size = if t.fill.is_some() { std.num.max(1u64, roots.len()) } else if t.page_size > 0u64 { t.page_size } else { 10u64 }
+    p.roots = roots.len()
+    if p.roots > 0u64 { p.count = 1u64 + (p.roots - 1u64) / size }
+    p.index = if t.page < p.count { t.page } else { p.count - 1u64 }
+    let first = p.index * size
+    for i in first..p.roots {
+        if i - first >= size { break }
+        data_expand(t, roots[i], children, mut p.rows)
+    }
+    p
+}

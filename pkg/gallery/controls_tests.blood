@@ -1,0 +1,157 @@
+namespace fluid_gallery
+
+fn controls_view(s: State) -> zrowui_ui.View<Msg> {
+    let k = s.kit()
+    let page = match s.page {
+        .Tabs => tabs_page(k, s)
+        .Choices => choices_page(k, s)
+        .Sliders => sliders_page(k, s)
+        .Cards => cards_page(k, s)
+        .Feedback => feedback_page(k, s)
+        _ => actions_page(k, s)
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().padding(24.0f32), [move page])
+}
+
+fn controls_update(mut s: State, move msg: Msg, move ev: zrowui_ui.UiEvent) -> bool { update(mut s, move msg, move ev) }
+
+fn controls_window() -> zrowui_ui.AppConfig { zrowui_ui.AppConfig.default_with("controls", 900u32, 2400u32) }
+
+test "arrows walk the tabs without opening them, and Enter opens one" {
+    provide { zrowui_ui.Native, std.sys.Host } {
+        let t = zrowui_ui.UiDriver.new<Msg>(zrowui_ui.AppSession.new<Msg>(controls_window())?)
+        defer t.close()
+        let s = State.new()
+        s.page = .Tabs
+        t.settle(mut s, controls_view, controls_update)?
+        t.focus("choices-tab-0")?
+        t.key("ArrowRight")
+        t.settle(mut s, controls_view, controls_update)?
+        assert t.focused_id() == "choices-tab-1" && s.choices.tab == 0u64
+        t.key("Enter")
+        t.settle(mut s, controls_view, controls_update)?
+        assert s.choices.tab == 1u64
+        t.key("End")
+        t.settle(mut s, controls_view, controls_update)?
+        assert t.focused_id() == "choices-tab-3"
+        t.focus("choices-help-0")?
+        t.key("ArrowDown")
+        t.key("Space")
+        t.settle(mut s, controls_view, controls_update)?
+        assert s.choices.open == 1u64
+    }
+}
+
+test "arrows choose a radio and skip the disabled one" {
+    provide { zrowui_ui.Native, std.sys.Host } {
+        let t = zrowui_ui.UiDriver.new<Msg>(zrowui_ui.AppSession.new<Msg>(controls_window())?)
+        defer t.close()
+        let s = State.new()
+        s.page = .Choices
+        t.settle(mut s, controls_view, controls_update)?
+        t.focus("choices-cadence-1")?
+        t.key("ArrowDown")
+        t.settle(mut s, controls_view, controls_update)?
+        assert s.choices.cadence == 2u64
+        t.key("ArrowDown")
+        t.settle(mut s, controls_view, controls_update)?
+        assert s.choices.cadence == 0u64
+        // The track is dragged off, and the click that ends the drag does not turn it back on.
+        let .Some(b) = t.box_of("choices-sound-track") else { assert false; return }
+        t.press("choices-sound-track")?
+        t.settle(mut s, controls_view, controls_update)?
+        t.glide(b[0] - 20.0f32, b[1] + b[3] / 2.0f32)
+        t.settle(mut s, controls_view, controls_update)?
+        t.release()
+        t.settle(mut s, controls_view, controls_update)?
+        assert !s.choices.sound.checked
+        t.click("choices-sound")?
+        t.settle(mut s, controls_view, controls_update)?
+        assert s.choices.sound.checked
+        // The words drag the thumb too: the whole row is the control.
+        let .Some(r) = t.box_of("choices-sound") else { assert false; return }
+        t.press("choices-sound")?
+        t.settle(mut s, controls_view, controls_update)?
+        t.glide(r[0] + r[2] / 2.0f32 - 30.0f32, r[1] + r[3] / 2.0f32)
+        t.settle(mut s, controls_view, controls_update)?
+        assert s.choices.sound.is_dragging()
+        t.release()
+        t.settle(mut s, controls_view, controls_update)?
+        assert !s.choices.sound.checked
+    }
+}
+
+test "a segmented control under the fold does not scroll the page to itself" {
+    provide { zrowui_ui.Native, std.sys.Host } {
+        let t = zrowui_ui.UiDriver.new<Msg>(zrowui_ui.AppSession.new<Msg>(zrowui_ui.AppConfig.default_with("low", 900u32, 420u32))?)
+        defer t.close()
+        let s = State.new()
+        s.page = .Tabs
+        t.settle(mut s, controls_view, controls_update)?
+        let .Some(tabs) = t.box_of("choices-tabs") else { assert false; return }
+        let .Some(period) = t.box_of("choices-period") else { assert false; return }
+        assert period[1] > 420.0f32 && tabs[1] > 0.0f32 && tabs[1] < 420.0f32
+    }
+}
+
+test "a slider drags, answers the keyboard and measures its row" {
+    provide { zrowui_ui.Native, std.sys.Host } {
+        let t = zrowui_ui.UiDriver.new<Msg>(zrowui_ui.AppSession.new<Msg>(controls_window())?)
+        defer t.close()
+        let s = State.new()
+        s.page = .Sliders
+        t.settle(mut s, controls_view, controls_update)?
+        assert s.choices.sliders[0].width > 0.0f32 && s.choices.sliders[0].words[0] > 0.0f32
+        t.press("slide-voice")?
+        t.settle(mut s, controls_view, controls_update)?
+        assert s.choices.sliders[2].value == 50.0f32
+        t.release()
+        t.settle(mut s, controls_view, controls_update)?
+        assert !s.choices.sliders[2].is_dragging()
+        t.focus("choices-hours-upper")?
+        t.key("ArrowLeft")
+        t.settle(mut s, controls_view, controls_update)?
+        assert (s.choices.hours.upper ?? 0.0f32) == 17.0f32
+    }
+}
+
+test "a narrow trail folds, its menu lists the hidden steps, and Escape closes it" {
+    provide { zrowui_ui.Native, std.sys.Host } {
+        let t = zrowui_ui.UiDriver.new<Msg>(zrowui_ui.AppSession.new<Msg>(controls_window())?)
+        defer t.close()
+        let s = State.new()
+        s.page = .Cards
+        t.settle(mut s, controls_view, controls_update)?
+        assert t.box_of("trail-1").is_none() && t.box_of("trail-6").is_some()
+        t.click("cards-trail-more")?
+        t.settle(mut s, controls_view, controls_update)?
+        assert t.box_of("cards-trail-more-item-trail-1").is_some()
+        t.key("Escape")
+        t.settle(mut s, controls_view, controls_update)?
+        assert !s.choices.trail.menu.open
+        // The button inside a card does its own work.
+        t.click("cards-tip-dismiss")?
+        t.settle(mut s, controls_view, controls_update)?
+        assert !s.actions.tip
+    }
+}
+
+test "a toolbar is one Tab stop and its tools answer Space" {
+    provide { zrowui_ui.Native, std.sys.Host } {
+        let t = zrowui_ui.UiDriver.new<Msg>(zrowui_ui.AppSession.new<Msg>(controls_window())?)
+        defer t.close()
+        let s = State.new()
+        s.page = .Actions
+        t.settle(mut s, controls_view, controls_update)?
+        t.focus("doc-edit")?
+        t.key("ArrowLeft")
+        t.settle(mut s, controls_view, controls_update)?
+        assert t.focused_id() == "doc-italic"
+        t.key("Space")
+        t.settle(mut s, controls_view, controls_update)?
+        assert s.actions.italic
+        t.click("actions-save")?
+        t.settle(mut s, controls_view, controls_update)?
+        assert s.actions.saving_ms > 0u64
+    }
+}

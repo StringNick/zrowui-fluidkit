@@ -1,0 +1,292 @@
+namespace zrowui_fluidkit
+
+test "menu editing resets the cursor and dismissal forgets the filter" {
+    let state = MenuState.new()
+    state.update(.Open(.Last), "")
+    state.update(.Query, "blue")
+    assert state.open && state.cursor == .First && state.query == "blue"
+    state.update(.Pick("blue"), "")
+    assert state.open
+    state.update(.Close, "")
+    assert !state.open && state.query.is_empty()
+}
+
+test "menu search requires all terms across label and description" {
+    let item = MenuItem.new("1", "Launch").with_description("Review notes")
+    assert menu_matches(item, "notes LAUNCH")
+    assert !menu_matches(item, "notes budget")
+}
+
+test "reopening a menu clears a stale query and preserves the target cursor" {
+    let state = MenuState.new()
+    state.update(.Query, "arch")
+    assert state.open && state.query == "arch"
+    state.update(.Open(.Last), "")
+    assert state.open && state.cursor == .Last && state.query.is_empty()
+}
+
+test "menu results skip disabled rows and keep field stop only for searchable modes" {
+    let state = MenuState.new()
+    state.update(.Open(.Field), "")
+    let items: Vec<MenuItem> = [
+        MenuItem.new("a", "Alpha").with_disabled(true),
+        MenuItem.new("b", "Beta"),
+        MenuItem.new("c", "Gamma"),
+    ]
+    let p = MenuProps.new("m", "Test", move items, state.clone())
+    let popup = menu_results(p, .Popup)
+    assert popup.active == .Item("b")
+    assert menu_step(popup, false) == .Item("c")
+    assert menu_step(popup, true) == .Item("c")
+
+    let search = menu_results(p, .Search)
+    assert search.active == .Field
+    assert menu_step(search, false) == .Item("b")
+    assert menu_step(search, true) == .Item("c")
+}
+
+test "command results always activate the first matching row" {
+    let state = MenuState.new()
+    state.update(.Open(.Field), "")
+    let items: Vec<MenuItem> = [
+        MenuItem.new("a", "Alpha"),
+        MenuItem.new("b", "Beta"),
+    ]
+    let p = MenuProps.new("cmd", "Run", move items, state)
+    let r = menu_results(p, .Command)
+    assert r.active == .Item("a")
+    assert menu_step(r, false) == .Item("b")
+}
+
+test "combo create stop suppresses exact case-insensitive duplicate and wraps cleanly" {
+    let state = MenuState.new()
+    state.update(.Query, "delta")
+    let items: Vec<MenuItem> = [MenuItem.new("a", "Alpha")]
+    let p = MenuProps.new("c", "Pick", move items, state.clone()).with_creatable(true)
+    let r = menu_results(p, .Combo)
+    assert r.create
+    assert r.active == .Create
+
+    state.update(.Query, "ALPHA")
+    let dup_items: Vec<MenuItem> = [MenuItem.new("a", "Alpha")]
+    let dup = MenuProps.new("c", "Pick", move dup_items, state).with_creatable(true)
+    let dr = menu_results(dup, .Combo)
+    assert !dr.create
+    assert dr.active == .Item("a")
+}
+
+fn menu_pointer(x: f32, y: f32) -> zrowui_ui.UiEvent {
+    let ev = zrowui_ui.UiEvent.of(.PointerMove)
+    ev.x = x
+    ev.y = y
+    ev
+}
+
+test "the safe triangle covers the way to both corners and nothing beside it" {
+    let right = ItemRect { x: 200.0f32, y: 100.0f32, width: 160.0f32, height: 200.0f32 }
+    let apex: [f32; 2] = [100.0f32, 120.0f32]
+    assert in_safe_triangle(apex, right, 150.0f32, 200.0f32)
+    assert in_safe_triangle(apex, right, 198.0f32, 296.0f32)
+    assert !in_safe_triangle(apex, right, 110.0f32, 200.0f32)
+    assert !in_safe_triangle(apex, right, 150.0f32, 90.0f32)
+    assert !in_safe_triangle(apex, right, 80.0f32, 120.0f32)
+    // A submenu that flipped to the left mirrors the way.
+    let left = ItemRect { x: 0.0f32, y: 100.0f32, width: 60.0f32, height: 200.0f32 }
+    assert in_safe_triangle(apex, left, 80.0f32, 180.0f32)
+    assert !in_safe_triangle(apex, left, 120.0f32, 180.0f32)
+    assert !in_safe_triangle(apex, ItemRect {}, 100.0f32, 120.0f32)
+}
+
+test "a submenu waits, opens, survives a diagonal move and switches after a dwell" {
+    let parent = MenuState.new()
+    let b = MenuBranch.new()
+    b.parent(mut parent, .Open(.First), zrowui_ui.UiEvent.empty())
+    b.parent(mut parent, .Aim("move"), menu_pointer(100.0f32, 120.0f32))
+    assert parent.cursor == .Item("move") && !b.menu.open && b.wants_tick()
+    assert !b.tick(mut parent, 0u64) && !b.tick(mut parent, 99u64)
+    assert b.tick(mut parent, 100u64) && b.is_open("move") && b.menu.idle
+
+    let place = zrowui_ui.UiEvent.of(.WindowLayout)
+    place.box_x = 200.0f32
+    place.box_y = 100.0f32
+    place.box_w = 160.0f32
+    place.box_h = 200.0f32
+    b.child(.Place, place)
+    b.parent(mut parent, .Focus(.Item("delete")), menu_pointer(150.0f32, 180.0f32))
+    assert parent.cursor == .Item("move") && b.is_open("move")
+    let _ = b.tick(mut parent, 200u64)
+    // Each move on the way starts the wait again.
+    b.parent(mut parent, .Focus(.Item("delete")), menu_pointer(170.0f32, 200.0f32))
+    assert !b.tick(mut parent, 480u64) && !b.tick(mut parent, 779u64) && b.is_open("move")
+    b.child(.Focus(.Item("a")), menu_pointer(220.0f32, 210.0f32))
+    assert !b.wants_tick() && b.menu.cursor == .Item("a") && !b.menu.idle
+
+    // Off the way, the row lights at once and the submenu follows after the dwell.
+    b.parent(mut parent, .Aim("share"), menu_pointer(100.0f32, 220.0f32))
+    assert parent.cursor == .Item("share") && b.is_open("move")
+    let _ = b.tick(mut parent, 1000u64)
+    assert b.tick(mut parent, 1100u64) && b.is_open("share")
+    b.parent(mut parent, .Focus(.Item("delete")), menu_pointer(60.0f32, 260.0f32))
+    let _ = b.tick(mut parent, 1200u64)
+    assert b.tick(mut parent, 1300u64) && !b.menu.open && parent.cursor == .Item("delete")
+}
+
+test "a pointer that stops on the way gets the row under it" {
+    let parent = MenuState.new()
+    let b = MenuBranch.new()
+    b.parent(mut parent, .Aim("move"), menu_pointer(100.0f32, 120.0f32))
+    b.parent(mut parent, .Branch("move"), zrowui_ui.UiEvent.empty())
+    let place = zrowui_ui.UiEvent.of(.WindowLayout)
+    place.box_x = 200.0f32
+    place.box_w = 160.0f32
+    place.box_h = 300.0f32
+    b.child(.Place, place)
+    b.parent(mut parent, .Focus(.Item("delete")), menu_pointer(150.0f32, 160.0f32))
+    let _ = b.tick(mut parent, 0u64)
+    assert !b.tick(mut parent, 299u64) && b.tick(mut parent, 300u64)
+    assert !b.menu.open && parent.cursor == .Item("delete")
+}
+
+test "keys open, enter and leave a submenu without waiting" {
+    let parent = MenuState.new()
+    let b = MenuBranch.new()
+    let key = zrowui_ui.UiEvent.of(.Chord)
+    b.parent(mut parent, .Open(.First), key)
+    b.parent(mut parent, .Branch("move"), key)
+    assert b.is_open("move") && !b.menu.idle && !b.wants_tick()
+    b.child(.Close, key)
+    assert !b.menu.open && parent.open && parent.cursor == .Item("move")
+    b.parent(mut parent, .Branch("move"), key)
+    b.parent(mut parent, .Focus(.Item("delete")), key)
+    assert !b.menu.open && parent.cursor == .Item("delete")
+}
+
+test "a choice shows for a moment, another starts the wait again and Escape ends it" {
+    let s = MenuState.new()
+    s.update(.Open(.First), "")
+    s.update(.Pick("a"), "")
+    s.settle()
+    assert !s.tick(0u64) && !s.tick(299u64) && s.open
+    s.update(.Pick("b"), "")
+    s.settle()
+    assert !s.tick(300u64) && s.open && !s.tick(599u64) && s.tick(600u64) && !s.open
+    s.update(.Open(.First), "")
+    s.settle()
+    s.update(.Close, "")
+    assert !s.open && !s.wants_tick()
+}
+
+test "a menu opens when the pointer rests on it, and a click keeps it" {
+    let s = MenuState.new()
+    s.update(.Enter, "")
+    let _ = s.tick(0u64)
+    s.update(.Leave, "")
+    assert !s.tick(500u64) && !s.open
+    s.update(.Enter, "")
+    let _ = s.tick(600u64)
+    assert s.tick(700u64) && s.open && s.peeked
+    s.update(.Leave, "")
+    let _ = s.tick(710u64)
+    s.update(.Enter, "")
+    assert !s.tick(900u64) && s.open
+    s.update(.Leave, "")
+    let _ = s.tick(1000u64)
+    assert s.tick(1150u64) && !s.open
+    s.update(.Open(.First), "")
+    s.update(.Leave, "")
+    assert !s.wants_tick() && s.open
+}
+
+test "typing jumps to a row, repeats walk and old letters give way" {
+    let state = MenuState.new()
+    let items: Vec<MenuItem> = [MenuItem.new("1", "Maya"), MenuItem.new("2", "Tom"), MenuItem.new("3", "Mona").with_disabled(true), MenuItem.new("4", "Miro"), MenuItem.new("5", "Milo")]
+    state.update(.Open(.First), "")
+    state.update(.Type, "m")
+    state.update(.Type, "i")
+    assert menu_results(MenuProps.new("m", "", items.clone(), state), .Select).active == .Item("4")
+    state.update(.Type, "l")
+    assert menu_results(MenuProps.new("m", "", items.clone(), state), .Select).active == .Item("5")
+    state.update(.Type, "T")
+    assert menu_results(MenuProps.new("m", "", items.clone(), state), .Select).active == .Item("2")
+    state.update(.Open(.First), "")
+    state.update(.Type, "m")
+    state.update(.Type, "m")
+    assert menu_results(MenuProps.new("m", "", items.clone(), state), .Select).active == .Item("4")
+    state.update(.Type, "m")
+    assert menu_results(MenuProps.new("m", "", items.clone(), state), .Select).active == .Item("5")
+}
+
+fn auto_props() -> AutocompleteProps { AutocompleteProps.new("city", "City", ["Oslo", "Stavanger", "Stockholm", "Aarhus", "Rotterdam"]).with_limit(3u32) }
+fn auto_edit(mut s: AutocompleteState, text: str) {
+    let ev = zrowui_ui.UiEvent.of(.Input)
+    ev.value = text.clone()
+    ev.sel_start = text.len().to_u32()
+    ev.sel_end = ev.sel_start
+    let _ = s.update(.Edit, ev, auto_props())
+}
+
+test "autocomplete ranks beginnings first and counts what did not fit" {
+    let (rows, more) = autocomplete_matches(auto_props().options, "st", 1u32)
+    assert rows[0] == "Stavanger" && more == 1u32
+    let (all, _) = autocomplete_matches(auto_props().options, "o", 9u32)
+    assert all[0] == "Oslo" && all.len() == 3u64
+}
+
+test "autocomplete offers the rest, takes it whole and leaves free text alone" {
+    let s = AutocompleteState.new("")
+    let ev = zrowui_ui.UiEvent.empty()
+    auto_edit(mut s, "st")
+    assert s.open && autocomplete_rest(auto_props(), s) == "avanger"
+    let _ = s.update(.Next, ev, auto_props())
+    let _ = s.update(.Next, ev, auto_props())
+    assert s.cursor == "Stockholm" && autocomplete_rest(auto_props(), s) == "ockholm"
+    let _ = s.update(.Next, ev, auto_props())
+    assert s.cursor.is_empty()
+    assert s.update(.Complete, ev, auto_props()) && s.value == "Stavanger" && !s.open
+    // No ghost with the caret inside the text, nor for a match in the middle.
+    auto_edit(mut s, "os")
+    s.update(.Caret, ev, auto_props())
+    assert autocomplete_rest(auto_props(), s).is_empty()
+    auto_edit(mut s, "ter")
+    assert autocomplete_rest(auto_props(), s).is_empty()
+    assert s.update(.Submit, ev, auto_props()) && s.value == "ter" && !s.open
+}
+
+test "the drawer follows a sideways pull and closes past a third or when thrown" {
+    let p = DrawerProps.new("d").with_width(240.0f32)
+    let d = DrawerDrag.new()
+    let _ = d.update(.Down, menu_pointer(200.0f32, 100.0f32), p)
+    let _ = d.update(.Move, menu_pointer(190.0f32, 130.0f32), p)
+    let _ = d.update(.Move, menu_pointer(100.0f32, 130.0f32), p)
+    assert !d.is_dragging() && !d.update(.Up, menu_pointer(100.0f32, 130.0f32), p)
+    let _ = d.update(.Down, menu_pointer(200.0f32, 100.0f32), p)
+    for i in 1u32..=30u32 { let _ = d.update(.Move, menu_pointer(200.0f32 - i.to_f32() * 2.0f32, 100.0f32), p) }
+    assert d.is_dragging() && d.pulled == 60.0f32
+    assert !d.update(.Up, menu_pointer(140.0f32, 100.0f32), p) && d.pulled == 0.0f32
+    let _ = d.update(.Down, menu_pointer(200.0f32, 100.0f32), p)
+    for i in 1u32..=45u32 { let _ = d.update(.Move, menu_pointer(200.0f32 - i.to_f32() * 2.0f32, 100.0f32), p) }
+    assert d.update(.Up, menu_pointer(110.0f32, 100.0f32), p)
+    let _ = d.update(.Down, menu_pointer(200.0f32, 100.0f32), p)
+    let _ = d.update(.Move, menu_pointer(190.0f32, 100.0f32), p)
+    let _ = d.update(.Move, menu_pointer(160.0f32, 100.0f32), p)
+    assert d.update(.Up, menu_pointer(160.0f32, 100.0f32), p)
+}
+
+test "a submenu squeezed by the window stays under its row until it closes" {
+    let parent = MenuState.new()
+    let b = MenuBranch.new()
+    parent.update(.Open(.First), "")
+    b.parent(mut parent, .Branch("move"), zrowui_ui.UiEvent.of(.KeyDown))
+    let place = zrowui_ui.UiEvent.of(.WindowLayout)
+    place.box_w = 108.0f32
+    place.box_h = 150.0f32
+    b.child(.Place, place)
+    assert submenu_is_tight(b.menu.room, 208.0f32)
+    // The full width it gets under the row does not send it back.
+    place.box_w = 208.0f32
+    b.child(.Place, place)
+    assert submenu_is_tight(b.menu.room, 208.0f32)
+    b.child(.Close, zrowui_ui.UiEvent.of(.KeyDown))
+    b.parent(mut parent, .Branch("move"), zrowui_ui.UiEvent.of(.KeyDown))
+    assert !submenu_is_tight(b.menu.room, 208.0f32)
+}

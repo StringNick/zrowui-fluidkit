@@ -1,0 +1,223 @@
+namespace fluid_gallery
+
+@derive(Eq)
+enum TalkMsg { Scroll(zrowui_fluidkit.MessageScrollMsg), Say, Draft, Send, Stop, Queue(zrowui_fluidkit.MessageQueueMsg), Ask(zrowui_fluidkit.AskMsg), Drop(u64), Copy, Toggle }
+
+struct Talk {
+    scroll: zrowui_fluidkit.MessageScroll
+    lines: u64
+    draft: str
+    sent: Vec<str>
+    stopped: u32
+    queue: zrowui_fluidkit.MessageQueue
+    flow: zrowui_fluidkit.AskFlow
+    streaming: bool
+    open: bool
+}
+
+fn Talk.new(lines: u64) -> Talk {
+    Talk { scroll: zrowui_fluidkit.MessageScroll.new(), lines: lines, draft: "", sent: [], stopped: 0u32, streaming: false, open: false,
+        queue: zrowui_fluidkit.MessageQueue.new([zrowui_fluidkit.QueuedMessage.new("a", "First"), zrowui_fluidkit.QueuedMessage.new("b", "Second"), zrowui_fluidkit.QueuedMessage.new("c", "Third")]),
+        flow: zrowui_fluidkit.AskFlow.new(3u64) }
+}
+
+fn talk_questions() -> Vec<zrowui_fluidkit.AskQuestion> {
+    [
+        zrowui_fluidkit.AskQuestion.new("room", "Which room?", [zrowui_fluidkit.AskOption.new("Attic"), zrowui_fluidkit.AskOption.new("Studio")]).with_other(true),
+        zrowui_fluidkit.AskQuestion.new("mics", "Which microphones?", [zrowui_fluidkit.AskOption.new("Pair"), zrowui_fluidkit.AskOption.new("Contact"), zrowui_fluidkit.AskOption.new("Hydrophone")]).with_multiple(true),
+        zrowui_fluidkit.AskQuestion.new("note", "Anything else?", []),
+    ]
+}
+
+fn talk_scroll(m: zrowui_fluidkit.MessageScrollMsg) -> TalkMsg { .Scroll(m) }
+fn talk_queue(move m: zrowui_fluidkit.MessageQueueMsg) -> TalkMsg { .Queue(move m) }
+fn talk_ask(move m: zrowui_fluidkit.AskMsg) -> TalkMsg { .Ask(m) }
+fn talk_drop(i: u64) -> TalkMsg { .Drop(i) }
+
+fn talk_update(mut s: Talk, move msg: TalkMsg, move ev: zrowui_ui.UiEvent) -> bool {
+    match move msg {
+        .Scroll(m) => s.scroll.update(m, ev)
+        .Say => s.lines += 1u64
+        .Draft => s.draft = ev.value.clone()
+        .Send => { s.sent.push(s.draft.clone()); s.draft = "" }
+        .Stop => s.stopped += 1u32
+        .Queue(m) => { let _ = s.queue.update(move m, ev) }
+        .Ask(m) => s.flow.update(talk_questions(), m, ev)
+        .Toggle => s.open = !s.open
+        .Drop(_) | .Copy => {}
+    }
+    true
+}
+
+fn scroll_view(s: Talk) -> zrowui_ui.View<TalkMsg> {
+    let k = zrowui_fluidkit.Kit.light()
+    let rows: Vec<zrowui_ui.View<TalkMsg>> = []
+    for i in 0u64..s.lines { rows.push(zrowui_fluidkit.chat_message<TalkMsg>(k, zrowui_fluidkit.ChatMessageProps.new(if i % 2u64 == 0u64 { .User } else { .Assistant }, "Message $i").with_test_id("m-$i"), .Some(.Copy)).with_key("m-$i")) }
+    let p = zrowui_fluidkit.ComposerProps.new("draft", s.draft).with_streaming(s.streaming)
+    zrowui_fluidkit.kit_root<TalkMsg>(k, [
+        zrowui_fluidkit.conversation<TalkMsg>(k, "log", s.scroll, move rows, talk_scroll).merge_style(zrowui_ui.Style.new().height(200.0f32)),
+        zrowui_fluidkit.message_input<TalkMsg>(k, p, .Draft, .Send, .Stop, .Some(talk_drop), [], []),
+    ])
+}
+
+fn ask_view(s: Talk) -> zrowui_ui.View<TalkMsg> {
+    let k = zrowui_fluidkit.Kit.light()
+    zrowui_fluidkit.kit_root<TalkMsg>(k, [zrowui_fluidkit.ask_questions<TalkMsg>(k, "ask", talk_questions(), s.flow, talk_ask)])
+}
+
+fn queue_view(s: Talk) -> zrowui_ui.View<TalkMsg> {
+    let k = zrowui_fluidkit.Kit.light()
+    zrowui_fluidkit.kit_root<TalkMsg>(k, [zrowui_ui.box_view<TalkMsg>(zrowui_ui.Style.new().height(300.0f32), []), zrowui_fluidkit.message_queue<TalkMsg>(k, "queue", s.queue, true, talk_queue)])
+}
+
+fn code_view(s: Talk) -> zrowui_ui.View<TalkMsg> {
+    let k = zrowui_fluidkit.Kit.light()
+    let source = "let first = 1\nlet second = 2\nlet third = 3\nlet fourth = 4\nlet fifth = 5\nlet a_very_long_line_that_runs_out_of_the_block = \"0123456789012345678901234567890123456789012345678901234567890123456789\"\n"
+    let p = zrowui_fluidkit.CodeBlockProps.new("code", .Blood, source).with_line_numbers(true).with_collapse(3u64, s.open)
+    zrowui_fluidkit.kit_root<TalkMsg>(k, [zrowui_fluidkit.code_panel<TalkMsg>(k, p, .Some(.Copy), .Some(.Toggle)),
+        zrowui_fluidkit.code_panel<TalkMsg>(k, zrowui_fluidkit.CodeBlockProps.new("wrapped", .Blood, source).with_wrap(true).with_mark(.Added, 2u64, 2u64), .None, .None)])
+}
+
+fn talk_window() -> zrowui_ui.AppConfig { zrowui_ui.AppConfig.default_with("Talk", 420u32, 480u32) }
+
+test "the conversation holds to its end until the reader leaves it, and the button brings the reader back" {
+    provide { zrowui_ui.Headless, std.sys.Host } {
+        let t = zrowui_ui.UiDriver.new<TalkMsg>(zrowui_ui.AppSession.new<TalkMsg>(talk_window())?)
+        defer t.close()
+        let s = Talk.new(20u64)
+        t.settle(mut s, scroll_view, talk_update)?
+        assert s.scroll.at_end && t.box_of("log-jump").is_none()
+        s.lines = 24u64
+        t.sess.mount(scroll_view(s))
+        t.settle(mut s, scroll_view, talk_update)?
+        assert s.scroll.at_end
+        t.wheel("log", 0.0f32, -400.0f32)?
+        t.settle(mut s, scroll_view, talk_update)?
+        assert !s.scroll.at_end
+        let .Some(before) = t.box_of("m-10") else { assert false; return }
+        s.lines = 30u64
+        t.sess.mount(scroll_view(s))
+        t.settle(mut s, scroll_view, talk_update)?
+        let .Some(after) = t.box_of("m-10") else { assert false; return }
+        assert !s.scroll.at_end && before[1] == after[1]
+        for _ in 0u32..2u32 {
+            t.click("log-jump")?
+            t.settle(mut s, scroll_view, talk_update)?
+            t.advance_ms(400u64)?
+            t.settle(mut s, scroll_view, talk_update)?
+            assert s.scroll.at_end && t.box_of("log-jump").is_none()
+            let .Some(area) = t.box_of("log") else { assert false; return }
+            let .Some(last) = t.box_of("m-29") else { assert false; return }
+            assert last[1] + last[3] <= area[1] + area[3]
+            t.wheel("log", 0.0f32, -400.0f32)?
+            t.settle(mut s, scroll_view, talk_update)?
+            assert !s.scroll.at_end
+        }
+    }
+}
+
+test "Enter sends, Shift+Enter adds a line and the field grows; the empty button stops a running reply" {
+    provide { zrowui_ui.Headless, std.sys.Host } {
+        let t = zrowui_ui.UiDriver.new<TalkMsg>(zrowui_ui.AppSession.new<TalkMsg>(talk_window())?)
+        defer t.close()
+        let s = Talk.new(2u64)
+        t.settle(mut s, scroll_view, talk_update)?
+        t.click("draft")?
+        t.key("Enter")
+        t.settle(mut s, scroll_view, talk_update)?
+        assert s.sent.is_empty()
+        t.insert_text("One")
+        t.settle(mut s, scroll_view, talk_update)?
+        let .Some(low) = t.box_of("draft") else { assert false; return }
+        t.key("Shift+Enter")
+        t.insert_text("Two")
+        t.settle(mut s, scroll_view, talk_update)?
+        let .Some(high) = t.box_of("draft") else { assert false; return }
+        assert s.draft == "One\nTwo" && high[3] > low[3]
+        t.key("Enter")
+        t.settle(mut s, scroll_view, talk_update)?
+        assert s.sent == ["One\nTwo"] && s.draft.is_empty()
+        s.streaming = true
+        t.sess.mount(scroll_view(s))
+        t.settle(mut s, scroll_view, talk_update)?
+        t.click("draft-send")?
+        t.settle(mut s, scroll_view, talk_update)?
+        assert s.stopped == 1u32 && s.sent.len() == 1u64
+    }
+}
+
+test "queued cards open for good, reorder and leave by keyboard" {
+    provide { zrowui_ui.Headless, std.sys.Host } {
+        let t = zrowui_ui.UiDriver.new<TalkMsg>(zrowui_ui.AppSession.new<TalkMsg>(talk_window())?)
+        defer t.close()
+        let s = Talk.new(0u64)
+        t.settle(mut s, queue_view, talk_update)?
+        t.click("queue-toggle")?
+        t.settle(mut s, queue_view, talk_update)?
+        t.advance_ms(400u64)?
+        assert s.queue.pinned
+        let .Some(front) = t.box_of("queue-card-0") else { assert false; return }
+        let .Some(back) = t.box_of("queue-card-2") else { assert false; return }
+        assert back[1] + back[3] < front[1]
+        t.click("queue-remove-1")?
+        t.settle(mut s, queue_view, talk_update)?
+        assert [m.id.clone() for m in s.queue.items] == ["a", "c"]
+        t.click("queue-send-next")?
+        t.settle(mut s, queue_view, talk_update)?
+        assert [m.id.clone() for m in s.queue.items] == ["c"]
+    }
+}
+
+test "questions: a digit answers, several choices wait, words count, and nothing unanswered is jumped over" {
+    provide { zrowui_ui.Headless, std.sys.Host } {
+        let t = zrowui_ui.UiDriver.new<TalkMsg>(zrowui_ui.AppSession.new<TalkMsg>(talk_window())?)
+        defer t.close()
+        let s = Talk.new(0u64)
+        t.settle(mut s, ask_view, talk_update)?
+        t.click("question-dot-2")?
+        t.settle(mut s, ask_view, talk_update)?
+        assert s.flow.step == 0u64
+        t.click("ask-other")?
+        t.insert_text("2 kitchens")
+        t.settle(mut s, ask_view, talk_update)?
+        assert s.flow.step == 0u64 && s.flow.answers[0u64].other == "2 kitchens"
+        t.click("ask-option-1")?
+        t.settle(mut s, ask_view, talk_update)?
+        assert s.flow.step == 1u64 && s.flow.answers[0u64].picked == [1u64] && s.flow.answers[0u64].other.is_empty()
+        t.click("ask-option-2")?
+        t.settle(mut s, ask_view, talk_update)?
+        t.key("1")
+        t.settle(mut s, ask_view, talk_update)?
+        assert s.flow.step == 1u64 && s.flow.answers[1u64].picked == [0u64, 2u64]
+        t.key("Mod+Enter")
+        t.settle(mut s, ask_view, talk_update)?
+        assert s.flow.step == 2u64
+        assert t.focused_id() == "ask-other"
+        t.insert_text("Bring tape")
+        t.settle(mut s, ask_view, talk_update)?
+        t.key("Enter")
+        t.settle(mut s, ask_view, talk_update)?
+        assert s.flow.done
+        assert s.flow.answer_text(talk_questions(), 0u64) == "Studio"
+        assert s.flow.answer_text(talk_questions(), 1u64) == "Pair, Hydrophone"
+        assert s.flow.answer_text(talk_questions(), 2u64) == "Bring tape"
+    }
+}
+
+test "long code opens from its button, and a long line scrolls instead of being cut" {
+    provide { zrowui_ui.Headless, std.sys.Host } {
+        let t = zrowui_ui.UiDriver.new<TalkMsg>(zrowui_ui.AppSession.new<TalkMsg>(talk_window())?)
+        defer t.close()
+        let s = Talk.new(0u64)
+        t.settle(mut s, code_view, talk_update)?
+        let .Some(shut) = t.box_of("code-body") else { assert false; return }
+        t.click("code-toggle")?
+        t.settle(mut s, code_view, talk_update)?
+        t.advance_ms(400u64)?
+        let .Some(open) = t.box_of("code-body") else { assert false; return }
+        assert s.open && open[3] > shut[3] + 40.0f32
+        let .Some(area) = t.box_of("code-scroll") else { assert false; return }
+        let .Some(text) = t.box_of("code-source") else { assert false; return }
+        assert area[0] + area[2] <= 420.0f32 && text[2] > area[2]
+    }
+}

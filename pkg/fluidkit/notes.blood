@@ -1,0 +1,144 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum CalloutTone { Neutral, Info, Success, Warning, Danger }
+
+pub fn callout<Msg>(k: Kit, tone: CalloutTone, title: str, move body: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    let (glyph, ink) = match tone {
+        .Neutral => (IconName.Pin, k.theme.muted_foreground),
+        .Info => (IconName.Info, k.theme.info),
+        .Success => (IconName.CircleCheck, k.theme.success),
+        .Warning => (IconName.TriangleAlert, k.theme.warning),
+        .Danger => (IconName.CircleAlert, k.theme.destructive),
+    }
+    let bed = alpha_f(ink, if tone == .Neutral { 0.08f32 } else { 0.12f32 })
+    let leading = zrowui_ui.col<Msg>(zrowui_ui.Style.new().height(k.size.pair(.Body).line_height)
+        .justify_content(.Center).flex_shrink(0.0f32), [icon<Msg>(glyph, k.size.icon, ink)])
+    let copy: Vec<zrowui_ui.View<Msg>> = []
+    if !title.is_empty() { copy.push(text<Msg>(k, title, .Subtitle, k.theme.foreground)) }
+    copy.push(move body)
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(k.size.gap).padding(k.size.px).border_radius(k.shape.item).background_color(bed), [
+        move leading,
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().min_width(0.0f32).flex_grow(1.0f32).flex_basis(0.0f32).gap(4.0f32), move copy),
+    ])
+}
+
+@derive(Copy, Eq, Show)
+pub struct TypesetSpacing {
+    pub block: f32
+    pub heading: f32
+    pub section: f32
+    pub subsection: f32
+    pub rule: f32
+    pub item: f32
+    pub indent: f32
+    pub sub_indent: f32
+}
+
+pub fn typeset(variant: SizeVariant) -> TypesetSpacing {
+    match variant {
+        .Default => TypesetSpacing {
+            block: 12.0f32, heading: 8.0f32, section: 24.0f32, subsection: 20.0f32,
+            rule: 24.0f32, item: 4.0f32, indent: 24.0f32, sub_indent: 20.0f32,
+        },
+        .Compact => TypesetSpacing {
+            block: 8.0f32, heading: 4.0f32, section: 16.0f32, subsection: 12.0f32,
+            rule: 16.0f32, item: 4.0f32, indent: 18.0f32, sub_indent: 16.0f32,
+        },
+    }
+}
+
+/// Passive Markdown: no HTML, images, link handlers or editable checkboxes.
+pub fn notes<Msg>(k: Kit, markdown: str) -> zrowui_ui.View<Msg> {
+    let parsed = parse_notes(markdown)
+    let spacing = typeset(k.size.variant)
+    let content: Vec<zrowui_ui.View<Msg>> = []
+    let previous: Option<NotesKind> = .None
+    for block in parsed.blocks {
+        let top = notes_space(spacing, previous, block.kind)
+        let node = notes_block<Msg>(k, block, spacing)
+        content.push(node.merge_style(zrowui_ui.Style.new().margin_tblr(top, 0.0f32, 0.0f32, 0.0f32)))
+        previous = .Some(block.kind)
+    }
+    if parsed.truncated { content.push(text<Msg>(k, "Notes truncated.", .Caption, k.theme.muted_foreground)) }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().min_width(0.0f32), move content)
+}
+
+fn notes_space(s: TypesetSpacing, previous: Option<NotesKind>, kind: NotesKind) -> f32 {
+    let .Some(prev) = previous else { return 0.0f32 }
+    if prev == .Rule || kind == .Rule { return s.rule }
+    if prev is .Heading(_) { return s.heading }
+    if kind is .Heading(role) { return if role == .Subtitle { s.subsection } else { s.section } }
+    if kind == .Item && prev == .Item { return s.item }
+    s.block
+}
+
+fn notes_block<Msg>(k: Kit, b: NotesBlock, spacing: TypesetSpacing) -> zrowui_ui.View<Msg> {
+    let style = text_style(k, .Body, k.theme.muted_foreground)
+    match b.kind {
+        .Heading(role) => notes_inline<Msg>(k, b.content, text_style(k, role, k.theme.foreground))
+            .with_ax_role(zrowui_core_ax.ROLE_HEADING.to_u16()),
+        .Paragraph => notes_inline<Msg>(k, b.content, style),
+        .Quote => notes_inline<Msg>(k, b.content, style.border_left(2.0f32, k.theme.border)
+            .padding_tblr(0.0f32, 0.0f32, 0.0f32, k.size.pair(.Body).size)),
+        .Code => {
+            let code = text_style(k, .Caption, k.theme.foreground).padding(12.0f32)
+                .background_color(k.theme.surface2).border_radius(6.0f32)
+            zrowui_ui.text<Msg>(b.content, if k.theme.mono_font == .Menlo { code.mono() } else { code })
+        }
+        .Item => notes_item<Msg>(k, b, spacing),
+        .Table => notes_table<Msg>(k, b),
+        .Rule => zrowui_ui.divider<Msg>(k.theme.border, 1.0f32)
+            .with_ax_role(zrowui_core_ax.role_id_from_name("separator").to_u16()),
+    }
+}
+
+fn notes_item<Msg>(k: Kit, b: NotesBlock, spacing: TypesetSpacing) -> zrowui_ui.View<Msg> {
+    let body = text_style(k, .Body, k.theme.muted_foreground)
+    let gap = if b.checked.is_some() { k.size.gap } else { 4.0f32 }
+    let marker = if b.checked is .Some(checked) {
+        let square = zrowui_ui.Style.new().size(k.size.icon, k.size.icon).align_items(.Center).justify_content(.Center)
+        let mark = if checked {
+            zrowui_ui.box_view<Msg>(square, [icon<Msg>(.Check, k.size.icon, k.theme.foreground)])
+        } else {
+            zrowui_ui.box_view<Msg>(square.border(1.0f32, k.theme.input).border_radius(5.0f32), [])
+        }
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().height(k.size.pair(.Body).line_height).justify_content(.Center)
+            .flex_shrink(0.0f32), [move mark]).with_ax_role(zrowui_core_ax.role_id_from_name("checkBox").to_u16())
+            .with_ax_label(if checked { "Completed" } else { "Not completed" })
+    } else {
+        zrowui_ui.text<Msg>(b.marker, body.clone().width(spacing.indent - gap).text_align(.Right).flex_shrink(0.0f32))
+    }
+    let copy = notes_inline<Msg>(k, b.content, body.flex_basis(0.0f32).flex_grow(1.0f32).min_width(0.0f32)
+        .strikethrough(b.checked ?? false))
+    let indent = spacing.sub_indent * b.depth.to_f32()
+    zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Start).gap(gap).padding_tblr(0.0f32, 0.0f32, 0.0f32, indent),
+        [move marker, move copy]).with_ax_role(zrowui_core_ax.ROLE_LIST_ITEM.to_u16())
+}
+
+fn notes_table<Msg>(k: Kit, b: NotesBlock) -> zrowui_ui.View<Msg> {
+    let widths: Vec<f32> = []
+    for c in 0u64..b.align.len() {
+        let w = 6.0f32
+        for row in b.rows { w = std.f32.max(w, row[c].len().to_f32()) }
+        widths.push(std.f32.min(38.0f32, w))
+    }
+    let em = k.size.pair(.Body).size
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    for row in b.rows {
+        let header = rows.is_empty()
+        let cells: Vec<zrowui_ui.View<Msg>> = []
+        for c in 0u64..widths.len() {
+            let lead = if c == 0u64 { 0.0f32 } else { em * 0.75f32 }
+            let ink = if header { k.theme.foreground } else { k.theme.muted_foreground }
+            let style = text_style(k, .Body, ink).font_weight(if header { 600u16 } else { 400u16 })
+                .text_align(b.align[c]).flex_basis(0.0f32).flex_grow(widths[c]).min_width(0.0f32)
+                .padding_tblr(em * 0.5f32, em * 0.75f32, em * 0.5f32, lead)
+            let role = if header { zrowui_core_ax.ROLE_COLUMN_HEADER } else { zrowui_core_ax.ROLE_CELL }
+            cells.push(notes_inline<Msg>(k, row[c], style).with_ax_role(role.to_u16()))
+        }
+        rows.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().border_bottom(1.0f32, k.theme.border), move cells)
+            .with_ax_role(zrowui_core_ax.ROLE_ROW.to_u16()))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().min_width(0.0f32), move rows).with_ax_role(zrowui_core_ax.ROLE_TABLE.to_u16())
+}

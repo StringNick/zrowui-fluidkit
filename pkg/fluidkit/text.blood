@@ -1,0 +1,34 @@
+namespace zrowui_fluidkit
+
+/// Inter's weights in Fluid: semibold for headings and what is selected, bold for the display role only.
+pub const WEIGHT_NORMAL: u16 = 400u16
+pub const WEIGHT_SEMIBOLD: u16 = 550u16
+pub const WEIGHT_BOLD: u16 = 700u16
+
+pub fn text_style(k: Kit, role: TypeRole, ink: zrowui_core_tree.Color) -> zrowui_ui.Style {
+    let pair = k.size.pair(role)
+    let weight = match role {
+        .Display => WEIGHT_BOLD,
+        .Title => WEIGHT_SEMIBOLD,
+        .Subtitle => WEIGHT_SEMIBOLD,
+        _ => WEIGHT_NORMAL,
+    }
+    let style = zrowui_ui.Style.new().font_size(pair.size).line_height(pair.line_height).font_weight(weight).color(ink)
+    if k.theme.font == .Menlo { style.mono() } else { style }
+}
+
+pub fn text<Msg>(k: Kit, label: str, role: TypeRole, ink: zrowui_core_tree.Color) -> zrowui_ui.View<Msg> {
+    zrowui_ui.text<Msg>(label, text_style(k, role, ink))
+}
+
+/// The semibold copy stays in flow at both opacities. Only the lighter copy carries a label.
+pub fn weight_label<Msg>(k: Kit, label: str, role: TypeRole, ink: zrowui_core_tree.Color, active: bool) -> zrowui_ui.View<Msg> {
+    let base = text_style(k, role, ink).no_wrap()
+    let fade = tween(.Fast)
+    let on = if active { 1.0f32 } else { 0.0f32 }
+    let heavy = zrowui_ui.text<Msg>(label, base.clone().font_weight(WEIGHT_SEMIBOLD).opacity(on))
+        .with_ax_label("").with_ax_role(0u16).with_key("heavy").with_transition(fade)
+    let normal = zrowui_ui.text<Msg>(label, base.font_weight(WEIGHT_NORMAL).opacity(1.0f32 - on)
+        .position(.Absolute).left(0.0f32).top(0.0f32)).with_key("normal").with_transition(fade)
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new(), [move heavy, move normal])
+}

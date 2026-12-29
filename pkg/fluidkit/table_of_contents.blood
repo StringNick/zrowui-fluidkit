@@ -1,0 +1,104 @@
+namespace zrowui_fluidkit
+
+pub struct TocItem {
+    pub id: str
+    pub label: str
+    /// 0 for a section, 1 and 2 for what stands under it.
+    pub level: u32
+}
+
+pub fn TocItem.new(id: str, label: str, level: u32) -> TocItem { TocItem { id: id.clone(), label: label.clone(), level: level } }
+
+/// The section the reader is in: the last one whose top has passed `line`, counted from the top of the view. At the very end it is the last one.
+pub fn toc_current(tops: Vec<f32>, scroll_y: f32, max_y: f32, line: f32) -> u64 {
+    if tops.is_empty() { return 0u64 }
+    if max_y > 0.0f32 && scroll_y >= max_y - 1.0f32 { return tops.len() - 1u64 }
+    let out = 0u64
+    for i in 0u64..tops.len() { if tops[i] <= scroll_y + line { out = i } }
+    out
+}
+
+pub struct TocState {
+    pub open: bool
+    hover: FluidHover
+}
+
+@derive(Copy, Eq, Show)
+pub enum TocMsg { Enter, Leave, Close, Hover(FluidHoverMsg) }
+
+pub fn TocState.new() -> TocState { TocState { open: false, hover: FluidHover.new() } }
+
+/// Returns the section to go to.
+pub fn TocState.update(mut s: TocState, msg: TocMsg, ev: zrowui_ui.UiEvent) -> Option<u64> {
+    match msg {
+        .Enter => s.open = true
+        .Leave | .Close => { s.open = false; s.hover = FluidHover.new() }
+        .Hover(m) => if s.hover.update(m, ev) is .Some(i) { return .Some(i.to_u64()) }
+    }
+    .None
+}
+
+fn toc_hover(move m: FluidHoverMsg) -> TocMsg { .Hover(m) }
+
+fn toc_row(k: Kit, id: str, item: TocItem, on: bool) -> zrowui_ui.View<TocMsg> {
+    let compact = k.size.variant == .Compact
+    let indent = half((if compact { 10.0f32 } else { 12.0f32 }) * k.scale) * item.level.to_f32()
+    let pad = half(8.0f32 * k.scale)
+    let ink = if on { k.theme.foreground } else { k.theme.muted_foreground }
+    zrowui_ui.row<TocMsg>(zrowui_ui.Style.new().height(half((if compact { 24.0f32 } else { 28.0f32 }) * k.scale)).align_items(.Center).flex_shrink(0.0f32).min_width(0.0f32)
+        .padding_tblr(0.0f32, pad, 0.0f32, pad + indent).border_radius(k.shape.item).clip(true), [weight_label<TocMsg>(k, item.label, .Body, ink, on)])
+        .with_key(item.id).with_test_id("$id-${item.id}").with_role("link").with_ax_label(item.label).with_state(.Selected, on)
+}
+
+/// The sections as a list, with a mark on the left that glides to the current one.
+fn toc_rows(k: Kit, id: str, items: Vec<TocItem>, current: u64, s: TocState) -> zrowui_ui.View<TocMsg> {
+    let rows = [toc_row(k, id, items[i], i == current) for i in 0u64..items.len()]
+    let list = fluid_list<TocMsg>(k, FluidListProps.new("$id-list"), s.hover, move rows, toc_hover)
+        .when(.FocusVisible, zrowui_ui.Style.new().outline(0.0f32, 0.0f32, k.theme.focus))
+    if s.hover.rect_of(current.to_u32()) is .Some(r) {
+        let inset = half(6.0f32 * k.scale)
+        list = list.child(zrowui_ui.box_view<TocMsg>(zrowui_ui.Style.new().position(.Absolute).left(0.0f32).top(r.y + inset).size(2.0f32, r.height - inset * 2.0f32)
+            .border_radius(1.0f32).background_color(k.theme.foreground).pointer_events(.None), []).with_key("mark").with_test_id("$id-mark")
+            .with_transition(spring(.Moderate).only(zrowui_engine.MOTION_LAYOUT)).with_enter(zrowui_engine.EnterMotion.fade()))
+    }
+    list
+}
+
+/// Always open: beside an article with room for it.
+pub fn table_of_contents<Msg>(k: Kit, id: str, title: str, items: Vec<TocItem>, current: u64, s: TocState, send: fn(move TocMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let kids: Vec<zrowui_ui.View<TocMsg>> = []
+    if !title.is_empty() {
+        kids.push(text<TocMsg>(k, title, .Caption, k.theme.muted_foreground).merge_style(zrowui_ui.Style.new().padding_tblr(0.0f32, 0.0f32, half(6.0f32 * k.scale), half(8.0f32 * k.scale))))
+    }
+    kids.push(toc_rows(k, id, items, current, s))
+    zrowui_ui.col<TocMsg>(zrowui_ui.Style.new().min_width(0.0f32), move kids).with_test_id(id).with_role("navigation").with_ax_label(if title.is_empty() { "On this page" } else { title.clone() }).map(send)
+}
+
+/// A bar for every section, as long as it is important. The list opens over it on hover, on a press and from the keyboard.
+/// Put it in the corner of the article; the list grows to the left.
+pub fn table_of_contents_rail<Msg>(k: Kit, id: str, items: Vec<TocItem>, current: u64, s: TocState, send: fn(move TocMsg) -> Msg) -> zrowui_ui.View<Msg> {
+    let pitch = half((if k.size.variant == .Compact { 8.0f32 } else { 10.0f32 }) * k.scale)
+    let bars: Vec<zrowui_ui.View<TocMsg>> = []
+    for i in 0u64..items.len() {
+        let length = match items[i].level { 0u32 => 16.0f32, 1u32 => 12.0f32, _ => 6.0f32 }
+        let ink = if i == current { k.theme.foreground } else { alpha_f(k.theme.foreground, 0.25f32) }
+        bars.push(zrowui_ui.col<TocMsg>(zrowui_ui.Style.new().height(pitch).justify_content(.Center).align_items(.End), [
+            zrowui_ui.box_view<TocMsg>(zrowui_ui.Style.new().size(half(length * k.scale), 2.0f32).border_radius(1.0f32).background_color(ink), []).with_transition(tween(.Moderate)),
+        ]))
+    }
+    let pad = half(4.0f32 * k.scale)
+    let rail = zrowui_ui.col<TocMsg>(zrowui_ui.Style.new().width(half(16.0f32 * k.scale) + pad * 2.0f32).padding(pad).cursor(.Pointer).border_radius(k.shape.item), move bars)
+        .with_role("button").with_ax_label("On this page").with_state(.Expanded, s.open).with_test_id("$id-rail").on_click(.Enter)
+        .when(.FocusVisible, zrowui_ui.Style.new().outline(1.0f32, 0.0f32, k.theme.focus))
+    let kids: Vec<zrowui_ui.View<TocMsg>> = [move rail]
+    if s.open {
+        let raised = k.above(2u32)
+        let shade = shadow_recipes(k.theme, 3u32)
+        kids.push(zrowui_ui.col<TocMsg>(zrowui_ui.Style.new().position(.Absolute).top(0.0f32).right(0.0f32).width(half(200.0f32 * k.scale)).padding(pad)
+            .background_color(raised.surface()).border_radius(k.popup_shape().container).z_index(2i32).origin_top_right(), [toc_rows(raised, id, items, current, s)])
+            .with_shadows(shade.view_of()).with_key("panel").with_test_id("$id-panel").on_key("Escape", .Close).on_press_outside(.Close)
+            .with_transition(spring(.Fast)).with_enter(zrowui_engine.EnterMotion.fade().from_scale(0.96f32)).with_exit(exit_for(.Fast)))
+    }
+    zrowui_ui.box_view<TocMsg>(zrowui_ui.Style.new().flex_shrink(0.0f32), move kids).with_test_id(id).with_role("navigation").with_ax_label("On this page")
+        .on_hover(.Enter).on_hover_end(.Leave).map(send)
+}

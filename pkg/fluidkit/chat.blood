@@ -1,0 +1,70 @@
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub struct QueueArrival {
+    pub x: f32
+    pub y: f32
+    pub width: f32
+    pub height: f32
+    pub radius: f32
+}
+
+pub fn QueueArrival.new(x: f32, y: f32, width: f32, height: f32, radius: f32) -> QueueArrival {
+    QueueArrival { x: x, y: y, width: width, height: height, radius: radius }
+}
+
+/// Default handoff origin sitting just below the conversation scroller.
+pub fn default_queue_arrival(k: Kit) -> QueueArrival {
+    QueueArrival.new(0.0f32, 0.0f32, 320.0f32 * k.scale, 48.0f32 * k.scale, k.shape.container)
+}
+
+/// Clamped upward travel distance used when a queued item enters the thread.
+pub fn handoff_arrival_dy(a: QueueArrival) -> f32 {
+    let raw = if a.y > 0.0f32 { a.y } else if a.height > 0.0f32 { a.height * 0.75f32 } else { 32.0f32 }
+    std.f32.max(18.0f32, std.f32.min(64.0f32, raw))
+}
+
+/// Clamped starting scale for a message arriving from the queued stack.
+pub fn handoff_arrival_scale(a: QueueArrival) -> f32 {
+    if a.width > 0.0f32 && a.width < 220.0f32 { 0.90f32 } else { 0.94f32 }
+}
+
+/// One-shot handoff slot carrying dispatch geometry from the queue to a new message.
+pub struct QueueHandoff {
+    pending_id: str
+    pending: Option<QueueArrival>
+}
+
+pub fn QueueHandoff.new() -> QueueHandoff {
+    QueueHandoff { pending_id: "", pending: .None }
+}
+
+pub fn QueueHandoff.has_pending(h: QueueHandoff) -> bool {
+    h.pending.is_some()
+}
+
+pub fn QueueHandoff.pending_key(h: QueueHandoff) -> str {
+    h.pending_id.clone()
+}
+
+pub fn QueueHandoff.clear(mut h: QueueHandoff) {
+    h.pending_id = ""
+    h.pending = .None
+}
+
+pub fn QueueHandoff.put(mut h: QueueHandoff, id: str, arrival: QueueArrival) {
+    h.pending_id = id.clone()
+    h.pending = .Some(arrival)
+}
+
+pub fn QueueHandoff.take(mut h: QueueHandoff, id: str) -> Option<QueueArrival> {
+    if h.pending_id != id { return .None }
+    let out = h.pending
+    h.pending_id = ""
+    h.pending = .None
+    out
+}
+
+pub fn chat_role_label(from: ChatRole) -> str {
+    match from { .User => "User message", .Assistant => "Assistant message" }
+}

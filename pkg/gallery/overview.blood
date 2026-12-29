@@ -1,0 +1,304 @@
+namespace fluid_gallery
+
+// The first page: one small product at work in every tile, made of the kit alone.
+
+@derive(Copy, Eq)
+enum Tile { Files, Release, Day, Alerts, Player, Digest, Talk, Schedule, Keys }
+
+pub struct OverviewState {
+    /// Rises for a tile when what it shows has changed, so the others stay as they are.
+    pub news: Vec<u64>
+    pub files: zrowui_fluidkit.FluidHover
+    pub picked: Vec<bool>
+    pub published: bool
+    pub starred: bool
+    pub day: zrowui_fluidkit.DatePicker
+    pub alerts: Vec<bool>
+    pub volume: zrowui_fluidkit.SliderProps
+    pub quality: u64
+    pub digest: u64
+    pub hot: str
+    pub talk: Vec<str>
+    pub draft: str
+    pub schedule: zrowui_fluidkit.DataTable
+}
+
+pub enum OverviewMsg {
+    File(zrowui_fluidkit.FluidHoverMsg), Publish, Star, Day(zrowui_fluidkit.DateAction), Alert(u64), Volume,
+    Quality(u64), Digest(u64), Hover, Draft, Send, Schedule(zrowui_fluidkit.TableMsg),
+}
+
+pub fn OverviewState.new() -> OverviewState {
+    let today = zrowui_fluidkit.Date.new(2026u32, 12u32, 29u32)
+    let schedule = zrowui_fluidkit.DataTable.new([
+        zrowui_fluidkit.TableColumn.new("session", "Session").with_sort().with_flex(2.0f32),
+        zrowui_fluidkit.TableColumn.new("room", "Room").with_sort().with_flex(1.2f32),
+        zrowui_fluidkit.TableColumn.new("start", "Start").with_sort().with_align(.Right).with_flex(1.0f32),
+    ], [
+        zrowui_fluidkit.DataRow.new("type", [.Text("Type in motion"), .Text("Studio A"), .Text("09:30")]),
+        zrowui_fluidkit.DataRow.new("print", [.Text("Screen printing"), .Text("Workshop"), .Text("11:00")]),
+        zrowui_fluidkit.DataRow.new("talk", [.Text("Artist roundtable"), .Text("Atrium"), .Text("14:00")]),
+    ])
+    OverviewState {
+        news: [0u64 for _ in 0u32..9u32], files: zrowui_fluidkit.FluidHover.new(), picked: [false, true, true, false, false],
+        published: false, starred: true, day: zrowui_fluidkit.DatePicker.new("overview-day", today).with_today(today),
+        alerts: [true, true, false], volume: zrowui_fluidkit.SliderProps.new("overview-volume", "Volume", 65.0f32).with_unit("%"),
+        quality: 1u64, digest: 1u64, hot: "", talk: [], draft: "", schedule: move schedule,
+    }
+}
+
+fn Tile.at(t: Tile) -> u64 {
+    match t { .Files => 0u64, .Release => 1u64, .Day => 2u64, .Alerts => 3u64, .Player => 4u64, .Digest => 5u64, .Talk => 6u64, .Schedule => 7u64, .Keys => 8u64 }
+}
+
+fn OverviewState.touch(mut s: OverviewState, t: Tile) { s.news[t.at()] += 1u64 }
+
+/// The tile whose group a hovered choice belongs to.
+fn hot_tile(id: str) -> Option<Tile> {
+    if id.starts_with("overview-quality") { return .Some(.Player) }
+    if id.starts_with("overview-digest") { return .Some(.Digest) }
+    .None
+}
+
+pub fn update_overview(mut s: OverviewState, move msg: OverviewMsg, ev: zrowui_ui.UiEvent) {
+    match move msg {
+        // The list answers for itself: most moves of the pointer change nothing in it.
+        .File(m) => if s.files.update(move m, ev) is .Some(i) { s.picked[i.to_u64()] = !s.picked[i.to_u64()]; s.touch(.Files) }
+        .Publish => { s.published = !s.published; s.touch(.Release) }
+        .Star => { s.starred = !s.starred; s.touch(.Release) }
+        .Day(m) => { s.day.update(m); s.touch(.Day) }
+        .Alert(i) => { s.alerts[i] = !s.alerts[i]; s.touch(.Alerts) }
+        .Volume => { s.volume.update(ev); s.touch(.Player) }
+        .Quality(i) => { s.quality = i; s.touch(.Player) }
+        .Digest(i) => { s.digest = i; s.touch(.Digest) }
+        .Hover => {
+            let before = s.hot.clone()
+            zrowui_fluidkit.choice_hover(mut s.hot, ev)
+            if before != s.hot {
+                if hot_tile(before) is .Some(t) { s.touch(t) }
+                if hot_tile(s.hot) is .Some(t) { s.touch(t) }
+            }
+        }
+        .Draft => { s.draft = ev.value.clone(); s.touch(.Talk) }
+        .Send => if !s.draft.trim().is_empty() { s.talk.push(s.draft.trim()); s.draft = ""; s.touch(.Talk) }
+        .Schedule(m) => { zrowui_fluidkit.update_data_table(mut s.schedule, move m, ev); s.touch(.Schedule) }
+    }
+}
+
+fn OverviewState.tile_sig(s: OverviewState, t: Tile, base: zrowui_ui.Sig) -> zrowui_ui.Sig {
+    let sig = base.num(s.news[t.at()])
+    if t is .Files { s.files.place_signature(sig) } else { sig }
+}
+
+pub fn OverviewState.sig(s: OverviewState, base: zrowui_ui.Sig) -> zrowui_ui.Sig {
+    let sig = s.files.place_signature(base)
+    for n in s.news { sig = sig.num(n) }
+    sig
+}
+
+fn overview_file(move m: zrowui_fluidkit.FluidHoverMsg) -> Msg { .Overview(.File(move m)) }
+fn overview_day(m: zrowui_fluidkit.DateAction) -> Msg { .Overview(.Day(m)) }
+fn overview_schedule(move m: zrowui_fluidkit.TableMsg) -> Msg { .Overview(.Schedule(move m)) }
+
+fn files_tile(k: zrowui_fluidkit.Kit, mut state: State, base: zrowui_ui.Sig) -> zrowui_ui.View<Msg> {
+    let names = ["Field recordings", "Interview notes", "Cover sketches", "Release plan", "Press photos"]
+    let details = ["24 files", "Today", "Yesterday", "Monday", "18 files"]
+    let glyphs: Vec<zrowui_fluidkit.IconName> = [.Folder, .FileText, .Image, .ListOrdered, .Folder]
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..names.len() {
+        let on = state.overview.picked[i]
+        let hot = state.overview.files.is_active(i.to_u32())
+        let key = "overview-file-$i"
+        if state.keeps_part(key, state.overview.files.row_signature(base.flag(on).flag(hot), i.to_u32(), names.len().to_u32())) {
+            rows.push(zrowui_ui.kept<Msg>(key).with_test_id(key))
+            continue
+        }
+        let ink = if on || hot { k.theme.foreground } else { k.theme.muted_foreground }
+        rows.push(zrowui_ui.row<Msg>(hover_row_style(k), [
+            zrowui_fluidkit.thickening_icon<Msg>(glyphs[i], k.size.icon, ink, on, ""),
+            zrowui_fluidkit.weight_label<Msg>(k, names[i], .Body, ink, on),
+            zrowui_ui.spacer<Msg>(1.0f32),
+            zrowui_fluidkit.text<Msg>(k, details[i], .Caption, detail_ink(k, on, hot)),
+        ]).with_key(key).with_ax_label(names[i]).with_state(.Selected, on))
+    }
+    let s = state.overview
+    let fills = zrowui_fluidkit.selection_fills<Msg>(k, "overview-file", s.files.measured(names.len()).view_of(), s.picked.view_of())
+    let count = 0u32
+    for on in s.picked { if on { count += 1u32 } }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(12.0f32), [
+        // The rows' own padding goes into the margin, so their icons stand under the title.
+        zrowui_fluidkit.fluid_list_over<Msg>(k, zrowui_fluidkit.FluidListProps.new("overview-file"), s.files, move fills, move rows, overview_file)
+            .with_ax_label("Files").merge_style(zrowui_ui.Style.new().margin_xy(-k.size.item_px, 0.0f32)),
+        zrowui_fluidkit.text<Msg>(k, if count == 0u32 { "Nothing selected" } else { "$count selected" }, .Caption, k.theme.muted_foreground),
+    ])
+}
+
+fn release_tile(k: zrowui_fluidkit.Kit, s: OverviewState) -> zrowui_ui.View<Msg> {
+    let live = s.published
+    let badge = if live { zrowui_fluidkit.BadgeProps.new("Public").with_tone(.Green) } else { zrowui_fluidkit.BadgeProps.new("Draft").with_tone(.Orange) }
+    let middle = zrowui_ui.Style.new().align_self(.Center)
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(16.0f32).flex_grow(1.0f32), [
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(4.0f32), [
+            zrowui_fluidkit.text<Msg>(k, "Winter sessions", .Title, k.theme.foreground),
+            zrowui_fluidkit.text<Msg>(k, if live { "Anyone with the link can listen." } else { "Twelve tracks, recorded on the north pier." }, .Body, k.theme.muted_foreground),
+        ]),
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(6.0f32).flex_wrap(.Wrap), [
+            zrowui_fluidkit.badge<Msg>(k, badge.with_variant(.Dot)),
+            zrowui_fluidkit.badge<Msg>(k, zrowui_fluidkit.BadgeProps.new("Field audio").with_tone(.Blue)),
+        ]),
+        zrowui_ui.spacer<Msg>(1.0f32),
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(k.size.gap).align_items(.Center), [
+            zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new(if live { "Make private" } else { "Publish" })
+                .with_variant(if live { .Secondary } else { .Primary }), .Overview(.Publish)).with_test_id("overview-publish").merge_style(middle.clone()),
+            zrowui_fluidkit.icon_button<Msg>(k, if s.starred { "Remove star" } else { "Add star" }, .Star, .Default, .Overview(.Star))
+                .with_state(.Pressed, s.starred).merge_style(middle),
+        ]),
+    ])
+}
+
+fn alerts_tile(k: zrowui_fluidkit.Kit, s: OverviewState) -> zrowui_ui.View<Msg> {
+    let labels = ["Mentions", "Replies", "Weekly report"]
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..labels.len() {
+        rows.push(zrowui_fluidkit.switch<Msg>(k, zrowui_fluidkit.SwitchProps.new(labels[i], s.alerts[i]), .Overview(.Alert(i)))
+            .with_test_id("overview-alert-$i").with_key(labels[i]))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(4.0f32), move rows)
+}
+
+fn overview_choices(s: OverviewState, id: str, label: str) -> zrowui_fluidkit.ChoiceGroupProps<Msg> {
+    zrowui_fluidkit.ChoiceGroupProps.new<Msg>(id, label).with_hover(s.hot, .Overview(.Hover))
+}
+
+fn player_tile(k: zrowui_fluidkit.Kit, s: OverviewState) -> zrowui_ui.View<Msg> {
+    let names = ["Low", "High", "Studio"]
+    let items = [zrowui_fluidkit.ChoiceItem.new<Msg>("overview-quality-$i", names[i], s.quality == i, .Overview(.Quality(i))) for i in 0u64..names.len()]
+    let props = overview_choices(s, "overview-quality", "Quality")
+    props.stretch = true
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(16.0f32), [
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(12.0f32), [
+            zrowui_ui.col<Msg>(zrowui_ui.Style.new().size(40.0f32 * k.scale, 40.0f32 * k.scale).flex_shrink(0.0f32).align_items(.Center).justify_content(.Center)
+                .border_radius(k.shape.item).background_color(k.theme.active), [zrowui_fluidkit.icon<Msg>(.Image, k.size.icon, k.theme.foreground)]),
+            zrowui_ui.col<Msg>(zrowui_ui.Style.new().flex_grow(1.0f32).min_width(0.0f32), [
+                zrowui_fluidkit.text<Msg>(k, "First light", .Body, k.theme.foreground),
+                zrowui_fluidkit.text<Msg>(k, "Winter sessions, 04:40", .Caption, k.theme.muted_foreground),
+            ]),
+        ]),
+        zrowui_fluidkit.slider<Msg>(k, s.volume, .Overview(.Volume)),
+        zrowui_fluidkit.segmented<Msg>(k, props, items),
+    ])
+}
+
+fn digest_tile(k: zrowui_fluidkit.Kit, s: OverviewState) -> zrowui_ui.View<Msg> {
+    let names = ["As they arrive", "Every hour", "Once a day"]
+    let items = [zrowui_fluidkit.ChoiceItem.new<Msg>("overview-digest-$i", names[i], s.digest == i, .Overview(.Digest(i))) for i in 0u64..names.len()]
+    zrowui_fluidkit.radio_group<Msg>(k, overview_choices(s, "overview-digest", "Digest"), items)
+        .merge_style(zrowui_ui.Style.new().margin_xy(-k.size.item_px, 0.0f32))
+}
+
+fn talk_tile(k: zrowui_fluidkit.Kit, s: OverviewState) -> zrowui_ui.View<Msg> {
+    let lines: Vec<zrowui_ui.View<Msg>> = [
+        zrowui_fluidkit.chat_message<Msg>(k, zrowui_fluidkit.ChatMessageProps.new(.User, "Which take has the ferry horn?").with_test_id("overview-ask"), .None),
+        zrowui_fluidkit.chat_message<Msg>(k, zrowui_fluidkit.ChatMessageProps.new(.Assistant, "Take four. It comes in at 02:16, right after the gulls.").with_test_id("overview-answer"), .None),
+        zrowui_fluidkit.chat_message<Msg>(k, zrowui_fluidkit.ChatMessageProps.new(.User, "Perfect, open with that one.").with_test_id("overview-reply"), .None),
+    ]
+    let from = if s.talk.len() > 1u64 { s.talk.len() - 1u64 } else { 0u64 }
+    for i in from..s.talk.len() {
+        lines.push(zrowui_fluidkit.chat_message<Msg>(k, zrowui_fluidkit.ChatMessageProps.new(.User, s.talk[i]).with_test_id("overview-said-$i"), .None).with_key("said-$i"))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(16.0f32).flex_grow(1.0f32), [
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(12.0f32), move lines), zrowui_ui.spacer<Msg>(1.0f32),
+        zrowui_fluidkit.input_message<Msg>(k, "overview-composer", s.draft, .Overview(.Draft), .Overview(.Send)),
+    ])
+}
+
+fn keys_tile(k: zrowui_fluidkit.Kit) -> zrowui_ui.View<Msg> {
+    let labels = ["Search", "Zoom in", "Zoom out", "Actual size", "Switch theme"]
+    let keys: Vec<Vec<str>> = [["⌘", "K"], ["⌘", "+"], ["⌘", "-"], ["⌘", "0"], ["⌃", "⌘", "D"]]
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..labels.len() {
+        rows.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(8.0f32).height(24.0f32 * k.scale), [
+            zrowui_fluidkit.text<Msg>(k, labels[i], .Body, k.theme.muted_foreground), zrowui_ui.spacer<Msg>(1.0f32),
+            zrowui_fluidkit.key_caps<Msg>(k, keys[i], false),
+        ]))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(10.0f32), move rows)
+}
+
+fn Tile.name(t: Tile) -> str {
+    match t {
+        .Files => "Files", .Release => "Release", .Day => "Date", .Alerts => "Notifications", .Player => "Playback", .Digest => "Digest",
+        .Talk => "Conversation", .Schedule => "Open studio", .Keys => "Shortcuts",
+    }
+}
+
+/// The page that shows the components of the tile in full.
+fn Tile.page(t: Tile) -> Page {
+    match t {
+        .Files => .Hover, .Release => .Actions, .Day => .Calendar, .Alerts => .Settings, .Player => .Sliders, .Digest => .Choices,
+        .Talk => .Chat, .Schedule => .Table, .Keys => .Menus,
+    }
+}
+
+fn tile_content(k: zrowui_fluidkit.Kit, t: Tile, mut state: State, base: zrowui_ui.Sig) -> zrowui_ui.View<Msg> {
+    if t is .Files { return files_tile(k, mut state, base) }
+    let s = state.overview
+    match t {
+        .Files => zrowui_ui.spacer<Msg>(0.0f32)
+        .Release => release_tile(k, s)
+        .Day => zrowui_fluidkit.month_grid<Msg>(k.with_size(.Compact), s.day, overview_day).merge_style(zrowui_ui.Style.new().align_self(.Center))
+        .Alerts => alerts_tile(k, s)
+        .Player => player_tile(k, s)
+        .Digest => digest_tile(k, s)
+        .Talk => talk_tile(k, s)
+        .Schedule => zrowui_fluidkit.table<Msg>(k, s.schedule, "overview-schedule", overview_schedule)
+        .Keys => keys_tile(k)
+    }
+}
+
+fn tile_view(k: zrowui_fluidkit.Kit, t: Tile, mut s: State, base: zrowui_ui.Sig) -> zrowui_ui.View<Msg> {
+    let page = t.page()
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().min_width(0.0f32).gap(14.0f32).padding(20.0f32)
+        .border(1.0f32, zrowui_fluidkit.faded(k.theme.border, 0.7f32)).border_radius(k.shape.container), [
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).height(28.0f32).margin_tblr(-4.0f32, -8.0f32, 0.0f32, 0.0f32), [
+            zrowui_fluidkit.text<Msg>(k, t.name(), .Subtitle, k.theme.foreground).with_role("heading"), zrowui_ui.spacer<Msg>(1.0f32),
+            zrowui_fluidkit.icon_button<Msg>(k, "Open ${page.title()}", .ArrowRight, .Sm, .Go(page)).with_test_id("open-$page").merge_style(zrowui_ui.Style.new().align_self(.Center)),
+        ]),
+        tile_content(k, t, mut s, base),
+    ]).with_role("group").with_ax_label(t.name())
+}
+
+/// From this width on there are three columns, under it two, and on a phone one.
+const BENTO_THREE: f32 = 820.0f32
+
+fn bento_column(k: zrowui_fluidkit.Kit, mut s: State, base: zrowui_ui.Sig, tiles: Vec<Tile>) -> zrowui_ui.View<Msg> {
+    let out: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..tiles.len() {
+        let t = tiles[i]
+        // The last tile of a column takes what is left, so all columns end on one line.
+        let rest = if i + 1u64 == tiles.len() { 1.0f32 } else { 0.0f32 }
+        let key = "tile-${t.at()}"
+        out.push(if s.keeps_part(key, s.overview.tile_sig(t, base)) { zrowui_ui.kept<Msg>(key) } else {
+            (if t is .Release { bento_wide(k, tile_view(k, t, mut s, base)) } else { tile_view(k, t, mut s, base) }).merge_style(zrowui_ui.Style.new().flex_grow(rest)).with_key(key).with_test_id(key)
+        })
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(16.0f32).min_width(0.0f32), move out)
+}
+
+/// The whole row while there are two columns.
+fn bento_wide(k: zrowui_fluidkit.Kit, move v: zrowui_ui.View<Msg>) -> zrowui_ui.View<Msg> {
+    v.below(BENTO_THREE * k.scale, zrowui_ui.Style.new().grid_col_span(2u32)).below(NARROW * k.scale, zrowui_ui.Style.new().grid_col_span(1u32))
+}
+
+pub fn overview_page(k: zrowui_fluidkit.Kit, mut s: State) -> zrowui_ui.View<Msg> {
+    let base = s.kit_sig()
+    let wide = zrowui_ui.Style.new().grid_col_span(2u32)
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().grid_cols(3u32).gap(16.0f32).min_width(0.0f32), [
+        bento_column(k, mut s, base, [.Files, .Talk]),
+        bento_column(k, mut s, base, [.Day, .Player]),
+        bento_wide(k, bento_column(k, mut s, base, [.Release, .Alerts, .Digest])
+            .below(BENTO_THREE * k.scale, zrowui_ui.Style.new().grid_cols(2u32)).below(NARROW * k.scale, zrowui_ui.Style.new().grid_cols(1u32))),
+        bento_wide(k, bento_column(k, mut s, base, [.Schedule]).merge_style(wide)),
+        bento_wide(k, bento_column(k, mut s, base, [.Keys])),
+    ]).below(BENTO_THREE * k.scale, zrowui_ui.Style.new().grid_cols(2u32)).below(NARROW * k.scale, zrowui_ui.Style.new().grid_cols(1u32))
+}

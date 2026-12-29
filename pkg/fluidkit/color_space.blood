@@ -1,0 +1,277 @@
+// Colour conversions behind the picker. Hue is in degrees, the other parts run from 0 to 1.
+namespace zrowui_fluidkit
+
+@derive(Copy, Eq, Show)
+pub enum ColorFormat { Hex, Rgb, Hsl, Oklch }
+
+pub fn ColorFormat.label(f: ColorFormat) -> str {
+    match f { .Hex => "HEX", .Rgb => "RGB", .Hsl => "HSL", .Oklch => "OKLCH" }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Hsv { pub h: f64, pub s: f64, pub v: f64 }
+
+@derive(Copy, Eq, Show)
+pub struct Hsl { pub h: f64, pub s: f64, pub l: f64 }
+
+@derive(Copy, Eq, Show)
+pub struct Oklch { pub l: f64, pub c: f64, pub h: f64 }
+
+const PI: f64 = 3.141592653589793f64
+
+fn unit(n: f64) -> f64 { if std.f64.is_finite(n) { std.f64.clamp(n, 0.0f64, 1.0f64) } else { 0.0f64 } }
+
+fn wrap_hue(h: f64) -> f64 {
+    if !std.f64.is_finite(h) { return 0.0f64 }
+    h - std.f64.floor(h / 360.0f64) * 360.0f64
+}
+
+fn channel_byte(n: f64) -> u8 { std.f64.round(unit(n) * 255.0f64).to_u8() }
+
+fn unit_rgb(r: f64, g: f64, b: f64) -> zrowui_core_tree.Color {
+    zrowui_ui.rgb(channel_byte(r), channel_byte(g), channel_byte(b))
+}
+
+/// The strongest and weakest channel and the hue between them; hue 0 for a grey, which has none.
+fn hue_span(c: zrowui_core_tree.Color) -> (f64, f64, f64) {
+    let r = c.r.to_f64() / 255.0f64
+    let g = c.g.to_f64() / 255.0f64
+    let b = c.b.to_f64() / 255.0f64
+    let high = std.f64.max(r, std.f64.max(g, b))
+    let low = std.f64.min(r, std.f64.min(g, b))
+    let d = high - low
+    if d <= 0.0f64 { return (high, low, 0.0f64) }
+    let h = if high == r { (g - b) / d } else if high == g { (b - r) / d + 2.0f64 } else { (r - g) / d + 4.0f64 }
+    (high, low, wrap_hue(h * 60.0f64))
+}
+
+fn hue_rgb(h: f64, chroma: f64, m: f64) -> zrowui_core_tree.Color {
+    let at = wrap_hue(h) / 60.0f64
+    let x = chroma * (1.0f64 - std.f64.abs(at - std.f64.floor(at / 2.0f64) * 2.0f64 - 1.0f64))
+    let (r, g, b) = if at < 1.0f64 { (chroma, x, 0.0f64) }
+        else if at < 2.0f64 { (x, chroma, 0.0f64) }
+        else if at < 3.0f64 { (0.0f64, chroma, x) }
+        else if at < 4.0f64 { (0.0f64, x, chroma) }
+        else if at < 5.0f64 { (x, 0.0f64, chroma) }
+        else { (chroma, 0.0f64, x) }
+    unit_rgb(r + m, g + m, b + m)
+}
+
+pub fn hsv_to_rgb(p: Hsv) -> zrowui_core_tree.Color {
+    let v = unit(p.v)
+    let c = v * unit(p.s)
+    hue_rgb(p.h, c, v - c)
+}
+
+pub fn rgb_to_hsv(c: zrowui_core_tree.Color) -> Hsv {
+    let (high, low, h) = hue_span(c)
+    Hsv { h: h, s: if high <= 0.0f64 { 0.0f64 } else { (high - low) / high }, v: high }
+}
+
+pub fn hsl_to_rgb(p: Hsl) -> zrowui_core_tree.Color {
+    let l = unit(p.l)
+    let c = (1.0f64 - std.f64.abs(2.0f64 * l - 1.0f64)) * unit(p.s)
+    hue_rgb(p.h, c, l - c * 0.5f64)
+}
+
+pub fn rgb_to_hsl(c: zrowui_core_tree.Color) -> Hsl {
+    let (high, low, h) = hue_span(c)
+    let l = (high + low) * 0.5f64
+    let d = high - low
+    let s = if d <= 0.0f64 { 0.0f64 } else { d / (1.0f64 - std.f64.abs(2.0f64 * l - 1.0f64)) }
+    Hsl { h: h, s: unit(s), l: l }
+}
+
+/// Without a trip through bytes, so a step there and back lands where it began.
+fn hsv_to_hsl(p: Hsv) -> Hsl {
+    let l = p.v * (1.0f64 - p.s * 0.5f64)
+    let room = std.f64.min(l, 1.0f64 - l)
+    Hsl { h: p.h, s: if room <= 0.0f64 { 0.0f64 } else { unit((p.v - l) / room) }, l: l }
+}
+
+fn hsl_to_hsv(p: Hsl) -> Hsv {
+    let l = unit(p.l)
+    let v = l + unit(p.s) * std.f64.min(l, 1.0f64 - l)
+    Hsv { h: p.h, s: if v <= 0.0f64 { 0.0f64 } else { 2.0f64 * (1.0f64 - l / v) }, v: v }
+}
+
+fn to_linear(c: u8) -> f64 {
+    let n = c.to_f64() / 255.0f64
+    if n <= 0.04045f64 { n / 12.92f64 } else { std.f64.pow((n + 0.055f64) / 1.055f64, 2.4f64) }
+}
+
+fn from_linear(n: f64) -> f64 {
+    if n <= 0.0031308f64 { 12.92f64 * n } else { 1.055f64 * std.f64.pow(n, 1.0f64 / 2.4f64) - 0.055f64 }
+}
+
+pub fn rgb_to_oklch(c: zrowui_core_tree.Color) -> Oklch {
+    let r = to_linear(c.r)
+    let g = to_linear(c.g)
+    let b = to_linear(c.b)
+    let l = std.f64.cbrt(0.4122214708f64 * r + 0.5363325363f64 * g + 0.0514459929f64 * b)
+    let m = std.f64.cbrt(0.2119034982f64 * r + 0.6806995451f64 * g + 0.1073969566f64 * b)
+    let s = std.f64.cbrt(0.0883024619f64 * r + 0.2817188376f64 * g + 0.6299787005f64 * b)
+    let x = 1.9779984951f64 * l - 2.4285922050f64 * m + 0.4505937099f64 * s
+    let y = 0.0259040371f64 * l + 0.7827717662f64 * m - 0.8086757660f64 * s
+    let chroma = std.f64.sqrt(x * x + y * y)
+    let grey = chroma < 0.0001f64
+    Oklch {
+        l: 0.2104542553f64 * l + 0.7936177850f64 * m - 0.0040720468f64 * s,
+        c: if grey { 0.0f64 } else { chroma },
+        h: if grey { 0.0f64 } else { wrap_hue(std.f64.atan2(y, x) * 180.0f64 / PI) },
+    }
+}
+
+/// A chroma outside sRGB clips channel by channel, as the browser kit does.
+pub fn oklch_to_rgb(p: Oklch) -> zrowui_core_tree.Color {
+    let turn = p.h * PI / 180.0f64
+    let lightness = unit(p.l)
+    let chroma = std.f64.max(0.0f64, p.c)
+    let x = chroma * std.f64.cos(turn)
+    let y = chroma * std.f64.sin(turn)
+    let l = lightness + 0.3963377774f64 * x + 0.2158037573f64 * y
+    let m = lightness - 0.1055613458f64 * x - 0.0638541728f64 * y
+    let s = lightness - 0.0894841775f64 * x - 1.2914855480f64 * y
+    let l3 = l * l * l
+    let m3 = m * m * m
+    let s3 = s * s * s
+    unit_rgb(
+        from_linear(4.0767416621f64 * l3 - 3.3077115913f64 * m3 + 0.2309699292f64 * s3),
+        from_linear(-1.2684380046f64 * l3 + 2.6097574011f64 * m3 - 0.3413193965f64 * s3),
+        from_linear(-0.0041960863f64 * l3 - 0.7034186147f64 * m3 + 1.7076147010f64 * s3),
+    )
+}
+
+/// Keep `held` when the new colour is a grey: a grey has no hue to give back.
+pub fn hsv_keeping_hue(c: zrowui_core_tree.Color, held: f64) -> Hsv {
+    let next = rgb_to_hsv(c)
+    if next.s <= 0.0f64 { next.h = held }
+    next
+}
+
+fn percent(n: f64) -> str { "${std.f64.round(n * 100.0f64).to_i64()}%" }
+
+fn alpha_share(c: zrowui_core_tree.Color) -> f64 { c.a.to_f64() / 255.0f64 }
+
+/// CSS text. The alpha is written only when the colour is not opaque.
+pub fn format_color(c: zrowui_core_tree.Color, format: ColorFormat) -> str {
+    let opaque = c.a == 255u8
+    let tail = if opaque { "" } else { " / ${percent(alpha_share(c))}" }
+    match format {
+        .Hex => {
+            if opaque { return format_hex(c) }
+            let hi = hex_digit_byte(c.a / 16u8)
+            let lo = hex_digit_byte(c.a % 16u8)
+            "${format_hex(c)}${std.text.from_utf8_lossy([hi, lo])}"
+        }
+        .Rgb => "rgb(${c.r} ${c.g} ${c.b}$tail)",
+        .Hsl => {
+            let p = rgb_to_hsl(c)
+            "hsl(${std.f64.round(p.h).to_i64()} ${percent(p.s)} ${percent(p.l)}$tail)"
+        }
+        .Oklch => {
+            let p = rgb_to_oklch(c)
+            "oklch(${format_decimal(p.l, 3u32)} ${format_decimal(p.c, 3u32)} ${format_decimal(p.h, 1u32)}$tail)"
+        }
+    }
+}
+
+fn hex_with_alpha(raw: str) -> Option<zrowui_core_tree.Color> {
+    let skip = if raw.starts_with("#") { 1u64 } else { 0u64 }
+    let s = raw[skip..raw.len()]
+    if s.len() == 4u64 {
+        let .Some(c) = parse_hex_color(s[0u64..3u64]) else { return .None }
+        let .Some(a) = hex_nibble(s.byte(3u64)) else { return .None }
+        return .Some(zrowui_ui.with_alpha(c, a * 17u8))
+    }
+    if s.len() == 8u64 {
+        let .Some(c) = parse_hex_color(s[0u64..6u64]) else { return .None }
+        let .Some(hi) = hex_nibble(s.byte(6u64)) else { return .None }
+        let .Some(lo) = hex_nibble(s.byte(7u64)) else { return .None }
+        return .Some(zrowui_ui.with_alpha(c, hi * 16u8 + lo))
+    }
+    if s.starts_with("#") { return .None }
+    parse_hex_color(s)
+}
+
+/// The numbers between the brackets. A percentage becomes its share of one.
+fn color_parts(body: str) -> Option<Vec<(f64, bool)>> {
+    let out: Vec<(f64, bool)> = []
+    let word: Vec<u8> = []
+    for i in 0u64..body.len() + 1u64 {
+        let b = if i < body.len() { body.byte(i) } else { 32u8 }
+        if b != 32u8 && b != 44u8 && b != 47u8 && b != 9u8 { word.push(b); continue }
+        if word.is_empty() { continue }
+        let share = word[word.len() - 1u64] == 37u8
+        if share { let _ = word.pop() catch { NotFound => 0u8 } }
+        let n = std.num.parse_f64(std.text.from_utf8_lossy(word.view_of())) catch { _ => return .None }
+        if !std.f64.is_finite(n) { return .None }
+        word = []
+        out.push((if share { n / 100.0f64 } else { n }, share))
+    }
+    if out.len() == 3u64 || out.len() == 4u64 { .Some(move out) } else { .None }
+}
+
+/// Reads hex with 3, 4, 6 or 8 digits, `rgb()`, `hsl()` and `oklch()`, with commas or spaces and an optional alpha.
+pub fn parse_color(raw: str) -> Option<zrowui_core_tree.Color> {
+    let s = menu_lower(raw.trim())
+    if !s.ends_with(")") { return hex_with_alpha(s) }
+    let open = s.find("(") catch { NotFound => return .None }
+    let .Some(parts) = color_parts(s[open + 1u64..s.len() - 1u64]) else { return .None }
+    let (a, a_share) = parts[0]
+    let (b, b_share) = parts[1]
+    let (c, c_share) = parts[2]
+    let base = match s[0u64..open] {
+        "rgb" | "rgba" => unit_rgb(if a_share { a } else { a / 255.0f64 }, if b_share { b } else { b / 255.0f64 }, if c_share { c } else { c / 255.0f64 }),
+        "hsl" | "hsla" => hsl_to_rgb(Hsl { h: a, s: if b_share || b <= 1.0f64 { b } else { b / 100.0f64 }, l: if c_share || c <= 1.0f64 { c } else { c / 100.0f64 } }),
+        "oklch" => oklch_to_rgb(Oklch { l: a, c: if b_share { b * 0.4f64 } else { b }, h: c }),
+        _ => return .None,
+    }
+    if parts.len() == 4u64 {
+        let (alpha, _) = parts[3]
+        return .Some(zrowui_ui.with_alpha(base, channel_byte(alpha)))
+    }
+    .Some(base)
+}
+
+test "every format gives a colour back" {
+    // A walk over the cube with odd steps, so greys, primaries and their neighbours are all met.
+    let r = 0u32
+    while r < 256u32 {
+        let g = 0u32
+        while g < 256u32 {
+            let b = 0u32
+            while b < 256u32 {
+                let c = zrowui_ui.rgb(r.to_u8(), g.to_u8(), b.to_u8())
+                assert hsv_to_rgb(rgb_to_hsv(c)) == c
+                assert hsl_to_rgb(rgb_to_hsl(c)) == c
+                assert oklch_to_rgb(rgb_to_oklch(c)) == c
+                b += 17u32
+            }
+            g += 17u32
+        }
+        r += 17u32
+    }
+}
+
+test "written colours are read back" {
+    let c = zrowui_ui.rgb(107u8, 151u8, 255u8)
+    assert format_color(c, .Hex) == "#6b97ff"
+    assert format_color(c, .Rgb) == "rgb(107 151 255)"
+    assert format_color(c, .Hsl) == "hsl(222 100% 71%)"
+    assert parse_color(format_color(c, .Hex)) == .Some(c)
+    assert parse_color(format_color(c, .Rgb)) == .Some(c)
+    let near = parse_color(format_color(c, .Oklch)) ?? zrowui_ui.rgb(0u8, 0u8, 0u8)
+    assert near.r.to_i32() - c.r.to_i32() <= 1i32 && c.r.to_i32() - near.r.to_i32() <= 1i32
+    assert near.g.to_i32() - c.g.to_i32() <= 1i32 && c.g.to_i32() - near.g.to_i32() <= 1i32
+    let half_clear = zrowui_ui.with_alpha(c, 128u8)
+    assert format_color(half_clear, .Hex) == "#6b97ff80"
+    assert parse_color("#6B97FF80") == .Some(half_clear)
+    assert parse_color("rgba(107, 151, 255, 0.5)") == .Some(half_clear)
+    assert parse_color("#6b9f") == .Some(zrowui_ui.rgb(102u8, 187u8, 153u8))
+    assert parse_color("hsl(0 100% 50%)") == .Some(zrowui_ui.rgb(255u8, 0u8, 0u8))
+    assert parse_color("oklch(1 0 0)") == .Some(zrowui_ui.rgb(255u8, 255u8, 255u8))
+    for bad in ["", "#12345", "##ffffff", "rgb(1, 2)", "rgb(a b c)", "lab(1 2 3)", "hsl(", ")"] {
+        assert parse_color(bad).is_none()
+    }
+}

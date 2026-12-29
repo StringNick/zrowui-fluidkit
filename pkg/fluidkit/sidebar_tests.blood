@@ -1,0 +1,58 @@
+namespace zrowui_fluidkit
+
+fn sample_items() -> Vec<SidebarItem> {
+    [
+        SidebarItem.new("home", "Home", .Inbox),
+        SidebarItem.new("places", "Places", .Folder),
+        SidebarItem.new("oslo", "Oslo", .File).with_parent("places"),
+        SidebarItem.new("bergen", "Bergen", .File).with_parent("places"),
+        SidebarItem.new("team", "Team", .Users),
+    ]
+}
+
+fn row_ids(s: SidebarNav, rail: bool) -> Vec<str> {
+    let items = sample_items()
+    [items[i].id.clone() for i in s.rows(items, rail)]
+}
+
+test "a folded item stands for the active one in it" {
+    let items = sample_items()
+    let s = SidebarNav.new("bergen", "")
+    assert s.lit(items, s.rows(items, false)) == .Some(3u32)
+    let effect = s.press(items, 1u64, false)
+    assert effect.is_none() && row_ids(s, false) == ["home", "places", "team"]
+    assert s.lit(items, s.rows(items, false)) == .Some(1u32) && s.active == "bergen"
+    assert s.press(items, 2u64, false) == .Some(.Open("team")) && s.active == "team"
+}
+
+test "the rail shows top items only, and a parent opens the sidebar" {
+    let items = sample_items()
+    let s = SidebarNav.new("home", "")
+    let ev = zrowui_ui.UiEvent.empty()
+    s.toggle("places")
+    let _ = s.update(items, .Collapse, ev)
+    assert s.collapsed && row_ids(s, true) == ["home", "places", "team"]
+    let _ = s.press(items, 1u64, false)
+    assert !s.collapsed && s.is_open("places")
+}
+
+test "opening an item closes the drawer, a workspace pick is told once" {
+    let items = sample_items()
+    let s = SidebarNav.new("home", "one")
+    let ev = zrowui_ui.UiEvent.empty()
+    let _ = s.update(items, .Drawer(true), ev)
+    let _ = s.press(items, 2u64, true)
+    assert !s.drawer && s.active == "oslo"
+    let _ = s.update(items, .Switcher(.Open(.First)), ev)
+    assert s.update(items, .Switcher(.Pick("two")), ev) == .Some(.Workspace("two")) && s.workspace == "two"
+}
+
+test "the current section follows the scroll and ends on the last one" {
+    let tops: Vec<f32> = [0.0f32, 200.0f32, 420.0f32, 460.0f32]
+    assert toc_current(tops, 0.0f32, 300.0f32, 40.0f32) == 0u64
+    assert toc_current(tops, 159.0f32, 300.0f32, 40.0f32) == 0u64
+    assert toc_current(tops, 160.0f32, 300.0f32, 40.0f32) == 1u64
+    assert toc_current(tops, 300.0f32, 300.0f32, 40.0f32) == 3u64
+    assert toc_current(tops, 0.0f32, 0.0f32, 40.0f32) == 0u64
+    assert toc_current([], 10.0f32, 90.0f32, 40.0f32) == 0u64
+}

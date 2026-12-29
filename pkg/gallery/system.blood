@@ -1,0 +1,240 @@
+namespace fluid_gallery
+
+pub struct SystemState {
+    pub words: zrowui_fluidkit.FluidHover
+    pub word: u32
+}
+
+pub fn SystemState.new() -> SystemState { SystemState { words: zrowui_fluidkit.FluidHover.new(), word: 0u32 } }
+
+pub enum SystemMsg { Word(zrowui_fluidkit.FluidHoverMsg) }
+
+pub fn update_system(mut s: SystemState, move msg: SystemMsg, ev: zrowui_ui.UiEvent) {
+    match move msg {
+        .Word(m) => if s.words.update(move m, ev) is .Some(i) { s.word = i }
+    }
+}
+
+pub fn SystemState.sig(s: SystemState, base: zrowui_ui.Sig) -> zrowui_ui.Sig { s.words.signature(base).num(s.word.to_u64()) }
+
+fn system_word(move m: zrowui_fluidkit.FluidHoverMsg) -> Msg { .System(.Word(move m)) }
+
+fn hairline(k: zrowui_fluidkit.Kit) -> zrowui_ui.View<Msg> { zrowui_ui.divider<Msg>(zrowui_fluidkit.faded(k.theme.border, 0.7f32), 1.0f32) }
+
+/// A size as it is written: 13, or 14.5 at a zoom that halves it.
+fn points(v: f32) -> str { if v == std.f32.round(v) { "${v.to_u32()}" } else { "$v" } }
+
+fn type_scale(k: zrowui_fluidkit.Kit) -> zrowui_ui.View<Msg> {
+    let roles: Vec<zrowui_fluidkit.TypeRole> = [.Display, .Title, .Subtitle, .Body, .Caption, .Micro]
+    let names = ["Display", "Title", "Subtitle", "Body", "Caption", "Micro"]
+    let samples = ["Field recordings", "A week in Reykjavík", "The harbour in winter", "The last ferry clears the breakwater.", "Recorded on 18 February", "12 tracks"]
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    let still = zrowui_ui.Style.new().flex_shrink(0.0f32).no_wrap()
+    for i in 0u64..roles.len() {
+        let pair = k.size.pair(roles[i])
+        if i > 0u64 { rows.push(hairline(k)) }
+        rows.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(16.0f32).padding_xy(0.0f32, 12.0f32), [
+            zrowui_fluidkit.text<Msg>(k, names[i], .Caption, k.theme.muted_foreground).merge_style(zrowui_ui.Style.new().width(72.0f32 * k.scale).flex_shrink(0.0f32)).hide_below(NARROW * k.scale),
+            zrowui_fluidkit.text<Msg>(k, samples[i], roles[i], k.theme.foreground).merge_style(zrowui_ui.Style.new().flex_grow(1.0f32).flex_basis(0.0f32).min_width(0.0f32)),
+            zrowui_ui.col<Msg>(zrowui_ui.Style.new().align_items(.End).flex_shrink(0.0f32), [
+                zrowui_fluidkit.text<Msg>(k, names[i], .Caption, k.theme.muted_foreground).merge_style(still.clone()).hide_from(NARROW * k.scale),
+                zrowui_fluidkit.text<Msg>(k, "${points(pair.size)} / ${points(pair.line_height)}", .Caption, k.theme.muted_foreground).merge_style(still.clone()),
+            ]),
+        ]))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new(), move rows)
+}
+
+fn weights(k: zrowui_fluidkit.Kit, s: SystemState) -> zrowui_ui.View<Msg> {
+    let labels = ["Everything", "Unread", "Mentions", "Archived"]
+    let cells: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..labels.len() {
+        let on = s.word == i.to_u32()
+        let ink = if on || s.words.is_active(i.to_u32()) { k.theme.foreground } else { k.theme.muted_foreground }
+        cells.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().height(k.size.control).padding_xy(k.size.item_px, 0.0f32).align_items(.Center).border_radius(k.shape.bg), [
+            zrowui_fluidkit.weight_label<Msg>(k, labels[i], .Body, ink, on),
+        ]).with_key(labels[i]).with_ax_label(labels[i]).with_state(.Selected, on))
+    }
+    zrowui_fluidkit.fluid_list<Msg>(k, zrowui_fluidkit.FluidListProps.new("system-word").with_axis(.XY).with_gap(0.0f32), s.words, move cells, system_word)
+        .with_ax_label("Inbox filter").merge_style(zrowui_ui.Style.new().justify_content(.Center))
+}
+
+fn faces(k: zrowui_fluidkit.Kit) -> zrowui_ui.View<Msg> {
+    let names = ["Regular", "Semibold", "Bold"]
+    let values: Vec<u16> = [400u16, 550u16, 700u16]
+    let cells: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..names.len() {
+        cells.push(zrowui_ui.col<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(6.0f32), [
+            zrowui_ui.text<Msg>("Ag", zrowui_fluidkit.text_style(k, .Display, k.theme.foreground).font_size(40.0f32 * k.scale).line_height(48.0f32 * k.scale).font_weight(values[i])),
+            zrowui_fluidkit.text<Msg>(k, "${names[i]} ${values[i]}", .Caption, k.theme.muted_foreground),
+        ]))
+    }
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().grid_cols(3u32).gap(16.0f32), move cells)
+}
+
+fn note(k: zrowui_fluidkit.Kit, tone: zrowui_fluidkit.CalloutTone, title: str, body: str) -> zrowui_ui.View<Msg> {
+    zrowui_fluidkit.callout<Msg>(k, tone, title, zrowui_fluidkit.text<Msg>(k, body, .Body, k.theme.foreground))
+}
+
+pub fn typography_page(k: zrowui_fluidkit.Kit, mut s: State) -> zrowui_ui.View<Msg> {
+    let base = s.kit_sig()
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    rows.push(if s.keeps_part("scale", base) { zrowui_ui.kept<Msg>("scale") } else {
+        section(k, "Type scale", "Size and line height in points at ${s.zoom}% zoom.", type_scale(k)).with_key("scale")
+    })
+    rows.push(if s.keeps_part("faces", base) { zrowui_ui.kept<Msg>("faces") } else {
+        section(k, "Weights", "Regular for reading, semibold for names and headings, bold inside running text.", faces(k)).with_key("faces")
+    })
+    rows.push(if s.keeps_part("weights", s.system.sig(base)) { zrowui_ui.kept<Msg>("weights") } else {
+        section(k, "Weight without a shift", "Each label reserves the room of its heavier self, so its neighbours stay where they are.",
+            narrow(440.0f32 * k.scale, weights(k, s.system))).with_key("weights")
+    })
+    rows.push(if s.keeps_part("notes", base) { zrowui_ui.kept<Msg>("notes") } else {
+        section(k, "Long text", "Headings, lists, quotes and code with even spacing.",
+            zrowui_fluidkit.notes<Msg>(k, "## Listening notes\n\nA quiet **field recording** starts with the gulls at the water's edge. Set the gain to `-12 dB` before the horn.\n\n- Wind in the rigging\n- Footsteps on the pier\n\n> Keep the long silence before the horn.")).with_key("notes")
+    })
+    rows.push(if s.keeps_part("callouts", base) { zrowui_ui.kept<Msg>("callouts") } else {
+        section(k, "Callouts", "A tinted note for something the reader should not miss.", zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(8.0f32), [
+            note(k, .Info, "Sunrise is at 07:41", "Arrive half an hour early to set up the microphones."),
+            note(k, .Success, "Backup finished", "All twelve tracks are on the studio drive."),
+            note(k, .Warning, "High wind after 15:00", "Use the heavier windshield on the pier."),
+            note(k, .Danger, "Card almost full", "There is room for about four more minutes."),
+        ])).with_key("callouts")
+    })
+    stack(move rows)
+}
+
+fn corner_card(k: zrowui_fluidkit.Kit, variant: zrowui_fluidkit.ShapeVariant, chosen: bool) -> zrowui_ui.View<Msg> {
+    let kit = k.with_shape(variant)
+    let middle = zrowui_ui.Style.new().align_self(.Center)
+    let label = match variant { .Rounded => "Rounded", .Pill => "Pill", .Sharp => "Sharp" }
+    let head: Vec<zrowui_ui.View<Msg>> = [zrowui_fluidkit.text<Msg>(kit, label, .Subtitle, k.theme.foreground), zrowui_ui.spacer<Msg>(1.0f32)]
+    if chosen { head.push(zrowui_fluidkit.text<Msg>(kit, "In use", .Caption, k.theme.muted_foreground)) }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(16.0f32).padding(16.0f32).min_width(0.0f32).border(1.0f32, k.theme.border).border_radius(kit.shape.container), [
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center), move head),
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(8.0f32).align_items(.Center).flex_wrap(.Wrap), [
+            zrowui_fluidkit.button<Msg>(kit, zrowui_fluidkit.ButtonProps.new("Zoom in").with_icon(.Plus), .ZoomIn).merge_style(middle.clone()),
+            zrowui_fluidkit.icon_button<Msg>(kit, "Reset zoom", .RotateCcw, .Default, .ResetZoom).merge_style(middle.clone()),
+            zrowui_fluidkit.badge<Msg>(kit, zrowui_fluidkit.BadgeProps.new("Draft").with_tone(.Blue)).merge_style(middle),
+        ]),
+    ])
+}
+
+fn density_card(k: zrowui_fluidkit.Kit, variant: zrowui_fluidkit.SizeVariant) -> zrowui_ui.View<Msg> {
+    let kit = k.with_size(variant)
+    let label = if variant == .Default { "Default" } else { "Compact" }
+    let glyphs: Vec<zrowui_fluidkit.IconName> = [.Inbox, .Send, .Archive]
+    let names = ["Inbox", "Sent", "Archive"]
+    let inner = zrowui_fluidkit.nested_radius(k.shape.container, 4.0f32, 1.0f32)
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..names.len() {
+        let style = hover_row_style(kit).border_radius(inner)
+        if i == 0u64 { style = style.background_color(k.theme.active) }
+        rows.push(zrowui_ui.row<Msg>(style, [
+            zrowui_fluidkit.icon<Msg>(glyphs[i], kit.size.icon, k.theme.foreground), zrowui_fluidkit.text<Msg>(kit, names[i], .Body, k.theme.foreground),
+        ]))
+    }
+    zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(12.0f32).min_width(0.0f32), [
+        zrowui_ui.row<Msg>(zrowui_ui.Style.new().align_items(.Center).gap(8.0f32), [
+            zrowui_fluidkit.text<Msg>(k, label, .Subtitle, k.theme.foreground), zrowui_ui.spacer<Msg>(1.0f32),
+            zrowui_fluidkit.text<Msg>(k, "${points(kit.size.control)} pt rows", .Caption, k.theme.muted_foreground),
+        ]),
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(2.0f32).padding(4.0f32).border(1.0f32, k.theme.border).border_radius(k.shape.container), move rows),
+    ])
+}
+
+pub fn sizes_page(k: zrowui_fluidkit.Kit, mut s: State) -> zrowui_ui.View<Msg> {
+    let base = s.kit_sig()
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    let middle = zrowui_ui.Style.new().align_self(.Center)
+    rows.push(if s.keeps_part("corners", base) { zrowui_ui.kept<Msg>("corners") } else {
+        let shape = s.shape
+        bare_section(k, "Corners", "Change them for the whole gallery with the button at the top.",
+            zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().grid_cols(3u32).gap(12.0f32), [
+                corner_card(k, .Rounded, shape == .Rounded), corner_card(k, .Pill, shape == .Pill), corner_card(k, .Sharp, shape == .Sharp),
+            ]).below(NARROW * k.scale, zrowui_ui.Style.new().grid_cols(1u32))).with_key("corners")
+    })
+    rows.push(if s.keeps_part("density", base) { zrowui_ui.kept<Msg>("density") } else {
+        section(k, "Density", "Compact fits more rows on the screen. Both keep targets easy to hit.",
+            zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().grid_cols(2u32).gap(24.0f32), [density_card(k, .Default), density_card(k, .Compact)])
+                .below(NARROW * k.scale, zrowui_ui.Style.new().grid_cols(1u32))).with_key("density")
+    })
+    rows.push(if s.keeps_part("zoom", base) { zrowui_ui.kept<Msg>("zoom") } else {
+        section(k, "Zoom", "Type, spacing and controls grow together from 80 to 150%.",
+            zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(k.size.gap).align_items(.Center), [
+                zrowui_fluidkit.icon_button<Msg>(k, "Zoom out", .Minus, .Default, .ZoomOut).with_test_id("smaller").merge_style(middle.clone()),
+                zrowui_fluidkit.button<Msg>(k, zrowui_fluidkit.ButtonProps.new("${s.zoom}%").with_variant(.Secondary).with_tooltip("Reset zoom"), .ResetZoom).merge_style(middle.clone()),
+                zrowui_fluidkit.icon_button<Msg>(k, "Zoom in", .Plus, .Default, .ZoomIn).with_test_id("larger").merge_style(middle),
+            ])).with_key("zoom")
+    })
+    stack(move rows)
+}
+
+fn levels(k: zrowui_fluidkit.Kit) -> zrowui_ui.View<Msg> {
+    let cells: Vec<zrowui_ui.View<Msg>> = []
+    for level in 1u32..=8u32 {
+        let panel = k.with_level(level)
+        cells.push(zrowui_fluidkit.elevated<Msg>(panel, 0u32, .None, [
+            zrowui_fluidkit.text<Msg>(panel, "$level", .Title, k.theme.foreground),
+            zrowui_fluidkit.text<Msg>(panel, zrowui_fluidkit.format_hex(panel.surface()), .Caption, zrowui_fluidkit.quiet_on(k.theme, panel.surface())),
+        ]).merge_style(zrowui_ui.Style.new().height(96.0f32 * k.scale).padding(14.0f32).justify_content(.SpaceBetween).min_width(0.0f32)))
+    }
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().grid_cols(4u32).gap(20.0f32), move cells).below(NARROW * k.scale, zrowui_ui.Style.new().grid_cols(2u32).gap(14.0f32))
+}
+
+fn nested_sample(k: zrowui_fluidkit.Kit) -> zrowui_ui.View<Msg> {
+    let dialog = k.above(4u32)
+    let names = ["Product shots", "Press kit", "Archive"]
+    let glyphs: Vec<zrowui_fluidkit.IconName> = [.Image, .FileText, .Archive]
+    let options: Vec<zrowui_ui.View<Msg>> = []
+    let inner = zrowui_fluidkit.nested_radius(k.shape.container, 4.0f32, 0.0f32)
+    for i in 0u64..names.len() {
+        let style = hover_row_style(k).border_radius(inner)
+        if i == 1u64 { style = style.background_color(k.theme.hover) }
+        options.push(zrowui_ui.row<Msg>(style, [
+            zrowui_fluidkit.icon<Msg>(glyphs[i], k.size.icon, k.theme.muted_foreground), zrowui_fluidkit.text<Msg>(k, names[i], .Body, k.theme.foreground),
+        ]))
+    }
+    let menu = zrowui_fluidkit.elevated<Msg>(dialog, 2u32, .Some(3u32), move options).merge_style(zrowui_ui.Style.new().padding(4.0f32).gap(2.0f32))
+    zrowui_fluidkit.elevated<Msg>(k, 4u32, .None, [
+        zrowui_ui.col<Msg>(zrowui_ui.Style.new().gap(4.0f32), [
+            zrowui_fluidkit.text<Msg>(k, "Move 3 files", .Subtitle, k.theme.foreground),
+            zrowui_fluidkit.text<Msg>(k, "Choose where they should go.", .Body, k.theme.muted_foreground),
+        ]), move menu,
+    ]).merge_style(zrowui_ui.Style.new().padding(20.0f32).gap(16.0f32))
+}
+
+fn swatches(k: zrowui_fluidkit.Kit) -> zrowui_ui.View<Msg> {
+    let t = k.theme
+    let names = ["Background", "Foreground", "Muted text", "Border", "Accent", "Hover", "Active", "Focus", "Success", "Warning", "Destructive", "Info"]
+    let colors: Vec<zrowui_core_tree.Color> = [k.surface(), t.foreground, t.muted_foreground, t.border, t.accent, t.hover, t.active, t.focus, t.success, t.warning, t.destructive, t.info]
+    let cells: Vec<zrowui_ui.View<Msg>> = []
+    for i in 0u64..names.len() {
+        let seen = zrowui_fluidkit.over(k.surface(), colors[i])
+        cells.push(zrowui_ui.row<Msg>(zrowui_ui.Style.new().gap(12.0f32).align_items(.Center).min_width(0.0f32), [
+            zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().size(36.0f32 * k.scale, 36.0f32 * k.scale).flex_shrink(0.0f32).border_radius(k.shape.item)
+                .background_color(seen).border(1.0f32, k.theme.border), []),
+            zrowui_ui.col<Msg>(zrowui_ui.Style.new().min_width(0.0f32), [
+                zrowui_fluidkit.text<Msg>(k, names[i], .Body, t.foreground), zrowui_fluidkit.text<Msg>(k, zrowui_fluidkit.format_hex(seen), .Caption, t.muted_foreground),
+            ]),
+        ]))
+    }
+    zrowui_ui.box_view<Msg>(zrowui_ui.Style.new().grid_cols(4u32).gap(20.0f32), move cells).below(NARROW * k.scale, zrowui_ui.Style.new().grid_cols(2u32).gap(16.0f32))
+        .below(280.0f32 * k.scale, zrowui_ui.Style.new().grid_cols(1u32))
+}
+
+pub fn surfaces_page(k: zrowui_fluidkit.Kit, mut s: State) -> zrowui_ui.View<Msg> {
+    let base = s.kit_sig()
+    let rows: Vec<zrowui_ui.View<Msg>> = []
+    rows.push(if s.keeps_part("levels", base) { zrowui_ui.kept<Msg>("levels") } else {
+        section(k, "Eight levels", if s.dark { "In the dark a higher surface is lighter." } else { "In the light the shadow carries the height." }, levels(k)).with_key("levels")
+    })
+    rows.push(if s.keeps_part("nested", base) { zrowui_ui.kept<Msg>("nested") } else {
+        section(k, "Nested surfaces", "A dialog rises four levels above the page, and the list inside it two more.",
+            narrow(340.0f32 * k.scale, nested_sample(k))).with_key("nested")
+    })
+    rows.push(if s.keeps_part("colors", base) { zrowui_ui.kept<Msg>("colors") } else {
+        section(k, "Colors", "The roles every component draws from, as they look on this surface.", swatches(k)).with_key("colors")
+    })
+    stack(move rows)
+}

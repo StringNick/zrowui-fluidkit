@@ -1,0 +1,149 @@
+namespace zrowui_fluidkit
+
+test "mixed checkbox activates to checked then clears" {
+    let state: CheckState = .Mixed
+    assert state.next() == CheckState.Checked
+    assert state.next().next() == CheckState.Empty
+}
+
+test "a late pointer exit cannot erase the next choice highlight" {
+    let hot = "first"
+    let ev = zrowui_ui.UiEvent.of(.Hover)
+    ev.target_id = "second"
+    choice_hover(mut hot, ev)
+    ev.kind = .HoverEnd
+    ev.target_id = "first"
+    choice_hover(mut hot, ev)
+    assert hot == "second"
+    ev.target_id = "second"
+    choice_hover(mut hot, ev)
+    assert hot == ""
+}
+
+// The upper thumb used to reach the lower one and cover it. It now stops 10 points short, rounded up to a step.
+test "range slider captures the nearer thumb until release and keeps endpoints ordered" {
+    let p = SliderProps.new("hours", "Hours", 20.0f32)
+    p.upper = .Some(70.0f32)
+    p.step = 5.0f32
+    let ev = zrowui_ui.UiEvent.of(.PointerDown)
+    ev.local_x = 86.0f32
+    ev.box_w = 100.0f32
+    p.update(ev)
+    assert (p.upper ?? 0.0f32) == 85.0f32
+    ev.kind = .PointerMove
+    ev.local_x = 0.0f32
+    p.update(ev)
+    assert (p.upper ?? 0.0f32) == 30.0f32
+    ev.kind = .PointerUp
+    p.update(ev)
+    ev.kind = .PointerMove
+    ev.local_x = 50.0f32
+    p.update(ev)
+    assert (p.upper ?? 0.0f32) == 30.0f32
+}
+
+test "slider arrows step the focused thumb while Home and End address sorted endpoints" {
+    let p = SliderProps.new("hours", "Hours", 10.0f32)
+    p.upper = .Some(50.0f32)
+    let ev = zrowui_ui.UiEvent.of(.KeyDown)
+    ev.key = "ArrowRight"
+    ev.target_id = "hours-upper"
+    p.update(ev)
+    assert (p.upper ?? 0.0f32) == 51.0f32
+    assert p.value == 10.0f32
+    ev.key = "Home"
+    p.update(ev)
+    assert p.value == 0.0f32
+    p.disabled = true
+    ev.key = "End"
+    p.update(ev)
+    assert (p.upper ?? 0.0f32) == 51.0f32
+}
+
+test "dragging the switch consumes the release click but not the next press" {
+    let s = SwitchProps.new("Alerts", false)
+    let e = zrowui_ui.UiEvent.of(.PointerDown)
+    e.local_x = 5.0f32
+    e.box_w = 36.0f32
+    e.box_h = 20.0f32
+    s.update(e)
+    e.kind = .PointerMove
+    e.local_x = 32.0f32
+    s.update(e)
+    assert s.is_dragging()
+    e.kind = .PointerUp
+    s.update(e)
+    e.kind = .Click
+    s.update(e)
+    assert s.checked && !s.is_dragging()
+    e.kind = .PointerDown
+    s.update(e)
+    e.kind = .PointerUp
+    s.update(e)
+    e.kind = .Click
+    s.update(e)
+    assert !s.checked
+}
+
+fn slider_at(kind: zrowui_ui.On, x: f32) -> zrowui_ui.UiEvent {
+    let ev = zrowui_ui.UiEvent.of(kind)
+    ev.local_x = x
+    ev.box_w = 224.0f32
+    ev.box_h = 32.0f32
+    ev
+}
+
+test "uneven stops snap to the nearest and arrows walk them" {
+    let p = SliderProps.new("size", "Size", 30.0f32).with_stops([5.0f32, 10.0f32, 25.0f32, 50.0f32, 100.0f32])
+    assert p.value == 25.0f32 && p.min == 5.0f32 && p.max == 100.0f32
+    let ev = zrowui_ui.UiEvent.of(.KeyDown)
+    ev.key = "ArrowRight"
+    p.update(ev)
+    assert p.value == 50.0f32
+    ev.key = "PageDown"
+    p.update(ev)
+    assert p.value == 5.0f32
+}
+
+test "pips keep their ends inside the row, a scrubber uses all of it" {
+    let p = SliderProps.new("speed", "Speed", 0.0f32).with_range(0.0f32, 10.0f32, 1.0f32).with_look(.Pips)
+    p.update(slider_at(.PointerDown, 112.0f32))
+    assert p.value == 5.0f32
+    p.update(slider_at(.PointerMove, 212.0f32))
+    assert p.value == 10.0f32
+    p.update(slider_at(.PointerUp, 212.0f32))
+    p.look = .Scrubber
+    p.update(slider_at(.PointerDown, 201.6f32))
+    assert p.value == 9.0f32
+}
+
+test "a cancelled drag lets go of the thumb" {
+    let p = SliderProps.new("speed", "Speed", 0.0f32)
+    p.update(slider_at(.PointerDown, 112.0f32))
+    assert p.is_dragging()
+    let ev = slider_at(.PointerUp, 0.0f32)
+    ev.cancelled = true
+    p.update(ev)
+    assert !p.is_dragging() && p.value == 50.0f32
+}
+
+test "a small drag of the switch springs back and a disabled one ignores everything" {
+    let s = SwitchProps.new("Alerts", false)
+    let e = zrowui_ui.UiEvent.of(.PointerDown)
+    e.local_x = 5.0f32
+    e.box_w = 34.0f32
+    e.box_h = 20.0f32
+    s.update(e)
+    e.kind = .PointerMove
+    e.local_x = 9.0f32
+    s.update(e)
+    assert s.is_dragging()
+    e.kind = .PointerUp
+    s.update(e)
+    e.kind = .Click
+    s.update(e)
+    assert !s.checked
+    s = s.with_disabled(true)
+    s.update(e)
+    assert !s.checked
+}
