@@ -1,0 +1,110 @@
+// The whole gallery as a desktop window, a tablet and a phone, for a film about one codebase:
+//     film --sizes morph --scale 2          one window that goes from the first to the last, on a canvas of 1200 by 1000
+//     film --sizes desktop --scale 2        the same few seconds at one size, also tablet and phone
+namespace fluid_film
+
+const DESKTOP: [f32; 2] = [1200.0f32, 750.0f32]
+const TABLET: [f32; 2] = [768.0f32, 1000.0f32]
+const PHONE: [f32; 2] = [390.0f32, 844.0f32]
+
+struct Sizes {
+    canvas: [f32; 2]
+    seconds: f32
+    morph: bool
+    /// The size when it does not change.
+    size: [f32; 2]
+}
+
+fn sizes_of(name: str) -> Option<Sizes> {
+    match name {
+        "morph" => .Some(Sizes { canvas: [1200.0f32, 1000.0f32], seconds: 5.5f32, morph: true, size: DESKTOP })
+        "desktop" => .Some(Sizes { canvas: DESKTOP, seconds: 4.9f32, morph: false, size: DESKTOP })
+        "tablet" => .Some(Sizes { canvas: TABLET, seconds: 4.9f32, morph: false, size: TABLET })
+        "phone" => .Some(Sizes { canvas: PHONE, seconds: 4.9f32, morph: false, size: PHONE })
+        _ => .None
+    }
+}
+
+fn smooth(t: f32, from: f32, long: f32) -> f32 { let k = std.f32.clamp((t - from) / long, 0.0f32, 1.0f32); k * k * (3.0f32 - 2.0f32 * k) }
+
+/// The window at a second: a desktop until 1.5, a tablet from 2.2 to 3.0, a phone from 3.7 on.
+fn size_at(z: Sizes, t: f32) -> [f32; 2] {
+    if !z.morph { return z.size }
+    let (a, b) = (smooth(t, 1.5f32, 0.7f32), smooth(t, 3.0f32, 0.7f32))
+    let out = [0.0f32, 0.0f32]
+    for i in 0u64..2u64 { out[i] = std.f32.round((DESKTOP[i] + (TABLET[i] - DESKTOP[i]) * a) + (PHONE[i] - TABLET[i]) * b) }
+    out
+}
+
+fn sized(mut st: fluid_gallery.State, z: Sizes, size: [f32; 2], cam: Camera, arrow: u64) -> zrowui_ui.View<fluid_gallery.Msg> {
+    let k = st.kit()
+    let finger = size[0] < 1000.0f32
+    zrowui_ui.box_view<fluid_gallery.Msg>(zrowui_ui.Style.new().size(z.canvas[0], z.canvas[1]).overflow(.Hidden).background_color(k.surface()).color(k.theme.foreground), [
+        zrowui_ui.col<fluid_gallery.Msg>(zrowui_ui.Style.new().position(.Absolute).left(0.0f32).top(0.0f32).size(size[0], size[1]).overflow(.Hidden), [fluid_gallery.gallery(mut st, true)]).with_key("window").container(),
+        if finger {
+            zrowui_ui.box_view<fluid_gallery.Msg>(zrowui_ui.Style.new().position(.Absolute).left(cam.x - 15.0f32).top(cam.y - 15.0f32).size(30.0f32, 30.0f32).border_radius(15.0f32)
+                .background_color(zrowui_ui.rgba(120u8, 120u8, 128u8, 90u8)).border(1.5f32, zrowui_ui.rgba(120u8, 120u8, 128u8, 170u8)).pointer_events(.None), []).with_key("finger").on_top()
+        } else {
+            zrowui_ui.image_view<fluid_gallery.Msg>(arrow, zrowui_ui.Style.new().position(.Absolute).left(cam.x - 1.5f32).top(cam.y - 1.5f32)
+                .size(ARROW_W.to_f32(), ARROW_H.to_f32()).pointer_events(.None)).with_key("arrow").on_top()
+        },
+    ])
+}
+
+/// Between the middles of the rows `ids`, at row `at`, which may lie between two.
+fn on_rows(sess: zrowui_ui.AppSession<fluid_gallery.Msg>, prefix: str, at: f32, fx: f32) -> Option<[f32; 2]> {
+    let low = std.f32.floor(at)
+    let .Some(a) = sess.box_of_test_id("$prefix${low.to_u32()}") else { return .None }
+    let b = sess.box_of_test_id("$prefix${low.to_u32() + 1u32}") ?? a
+    let k = at - low
+    .Some([a[0] + a[2] * fx, (a[1] + a[3] / 2.0f32) * (1.0f32 - k) + (b[1] + b[3] / 2.0f32) * k])
+}
+
+fn film_sizes(z: Sizes, fps: u64, scale: f32, still: u64, out: str) -> u8 needs { zrowui_ui.Headless, std.sys.Host } {
+    let c = zrowui_ui.AppConfig.default_with("film", (z.canvas[0] * scale).to_u32(), (z.canvas[1] * scale).to_u32()).with_ui_font_in("Inter", ["fonts/inter"])
+    c.scale = scale
+    let sess = zrowui_ui.AppSession.new<fluid_gallery.Msg>(c) catch { _ => { std.sys.Stdio.eprintln("film: no session"); return 3u8 } }
+    defer sess.close()
+    let arrow = sess.upload_image_rgba(ARROW_W * ARROW_FINE, ARROW_H * ARROW_FINE, arrow_picture().view_of())
+    let st = fluid_gallery.State.new()
+    let cam = Camera { x: 500.0f32, y: 420.0f32, top: 0.0f32 }
+    for frame in 0u64..(z.seconds * fps.to_f32()).to_u64() {
+        let t = frame.to_f32() / fps.to_f32()
+        if z.morph {
+            if t >= 4.05f32 && !st.drawer && t < 4.1f32 { st.drawer = true }
+        } else {
+            st.dark = t >= 1.2f32 && t < 3.6f32
+            st.shape = if t >= 2.4f32 && t < 3.6f32 { .Pill } else { .Rounded }
+        }
+        // The pointer goes up and down over the files and the highlight follows it, whatever happens to the window.
+        let wave = 2.0f32 - 1.95f32 * std.f32.cos(t * 2.6f32)
+        let to: Option<[f32; 2]> = if z.morph && t >= 3.75f32 {
+            let to_menu = smooth(t, 3.7f32, 0.3f32)
+            if t < 4.3f32 {
+                if sess.box_of_test_id("browse") is .Some(b) { Option.Some([cam.x + (b[0] + b[2] / 2.0f32 - cam.x) * to_menu, cam.y + (b[1] + b[3] / 2.0f32 - cam.y) * to_menu]) } else { Option.None }
+            } else {
+                let names = ["nav-Page.Hover", "nav-Page.Icons"]
+                let a = sess.box_of_test_id(names[0])
+                let b = sess.box_of_test_id(names[1])
+                let k = smooth(t, 4.35f32, 1.0f32)
+                if a is .Some(p) && b is .Some(q) { Option.Some([p[0] + p[2] * 0.6f32, p[1] + p[3] / 2.0f32 + (q[1] - p[1]) * k]) } else { Option.None }
+            }
+        } else { on_rows(sess, "overview-file-", wave, 0.62f32) }
+        if to is .Some(p) {
+            // It does not jump from one aim to the next.
+            let ease = if z.morph && t >= 4.3f32 && t < 4.6f32 { 0.25f32 } else { 1.0f32 }
+            cam.x += (p[0] - cam.x) * ease
+            cam.y += (p[1] - cam.y) * ease
+        }
+        touch(mut sess, mut st, cam, .PointerMove, frame, fps)
+        sess.set_time_ms(frame * 1_000u64 / fps)
+        let _ = fluid_gallery.gallery_tick(mut st, frame * 1_000u64 / fps)
+        sess.mount(sized(mut st, z, size_at(z, t), cam, arrow))
+        let _ = sess.step_frame() catch { err => { std.sys.Stdio.eprintln("film: $err at frame $frame ${sess.shader_error()}"); return 5u8 } }
+        drain(mut sess, mut st)
+        if still > 0u64 {
+            if frame == still { sess.save_png(out) catch { _ => { return 5u8 } }; return 0u8 }
+        } else { let _ = std.sys.Stdio.write_out(sess.last_rgba.view_of()) catch { _ => { return 5u8 } } }
+    }
+    0u8
+}

@@ -80,6 +80,16 @@ fn take_of(name: str) -> Option<Take> {
             click(mut v, "motion-folder-2", 40u32, 40u32)
             .Some(small(false, move v))
         }
+        "merge" => {
+            v.push(.Show { page: .Hover })
+            v.push(.Rest(4u32))
+            v.push(.Look { id: "motion-person-0", under: 150.0f32, over: 2u32 })
+            v.push(.Rest(10u32))
+            click(mut v, "motion-person-3", 22u32, 16u32)
+            click(mut v, "motion-person-2", 14u32, 26u32)
+            click(mut v, "motion-person-1", 14u32, 40u32)
+            .Some(small(false, move v))
+        }
         "controls" => {
             v.push(.Show { page: .Choices })
             v.push(.Rest(14u32))

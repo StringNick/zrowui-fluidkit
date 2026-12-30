@@ -74,6 +74,10 @@ fn picture(mut st: fluid_gallery.State, cam: Camera, take: Take, arrow: u64) -> 
 pub fn main() -> u8 {
     provide { zrowui_ui.Headless, std.sys.Host } {
         let args = std.os.args()
+        if sizes_of(word(args.view_of(), "--sizes")) is .Some(z) {
+            let scale = (std.num.parse_u64(word(args.view_of(), "--scale")) ?? 1u64).to_f32()
+            return film_sizes(z, std.num.parse_u64(word(args.view_of(), "--fps")) ?? 60u64, scale, std.num.parse_u64(word(args.view_of(), "--still")) ?? 0u64, word(args.view_of(), "--out"))
+        }
         let name = word(args.view_of(), "--take")
         let .Some(take) = take_of(name) else {
             std.sys.Stdio.eprintln("film: no take '$name'")
