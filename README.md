@@ -19,10 +19,10 @@
 
 ## Get started
 
-You need Blood 0.0.26 in `PATH`. In the `app` folder of a project made with `zrowui new`:
+You need Blood 0.0.28 in `PATH`. In the `app` folder of a project made with `zrowui new`:
 
 ```sh
-blood pkg add github:StringNick/zrowui-fluidkit@latest --name zrowui_fluidkit --path pkg/fluidkit --caps Clock,Env,Fs,Random,Scheduler,Stdio --allow-ffi
+blood pkg add github:StringNick/zrowui-fluidkit@latest --name zrowui_fluidkit --path pkg/fluidkit --caps Clock,Env,Fs,Scheduler,Stdio --allow-ffi
 blood pkg lock
 ```
 

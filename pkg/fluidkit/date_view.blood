@@ -170,7 +170,7 @@ fn month_choice<Msg: std.Clone>(k: Kit, p: DatePicker, width: f32, height: f32, 
             if !open { style = style.opacity(0.6f32) }
             else if !chosen { style = style.hover_bg(k.theme.hover).press_bg(k.theme.active) }
             let name = if years { "$year" } else { MONTHS[i.to_u64()].clone() }
-            let shown = if years { "$year" } else { short_name(MONTHS[i.to_u64()]) }
+            let shown = if years { "$year" } else { short_name(MONTHS[i.to_u64()]).clone() }
             let v = zrowui_ui.col<Msg>(style, [zrowui_ui.text<Msg>(shown, text_style(k, .Body, ink).tabular_nums().no_wrap())])
                 .with_test_id(if years { "${p.id}-year-$year" } else { "${p.id}-month-$month" }).with_ax_label(name)
                 .with_role("button").with_state(.Selected, chosen).with_disabled(!open).with_transition(tween(.Fast))
