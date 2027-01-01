@@ -1,5 +1,5 @@
 Workspace {
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
     members: ["pkg/fluidkit", "pkg/gallery", "app/quickstart", "app/gallery", "app/bench", "app/web", "app/film"]
     // What the packages under zrowui may use, of the version in the manifests.
     grants: [

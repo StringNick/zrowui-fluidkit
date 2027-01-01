@@ -19,7 +19,7 @@
 
 ## Get started
 
-You need Blood 0.0.28 in `PATH`. In the `app` folder of a project made with `zrowui new`:
+You need Blood 0.0.29 in `PATH`. In the `app` folder of a project made with `zrowui new`:
 
 ```sh
 blood pkg add github:StringNick/zrowui-fluidkit@latest --name zrowui_fluidkit --path pkg/fluidkit --caps Clock,Env,Fs,Scheduler,Stdio --allow-ffi
@@ -28,7 +28,7 @@ blood pkg lock
 
 `latest` is the newest release, built with the newest zrowui. `package.lock` keeps your commit until you run `blood pkg update`.
 
-Blood wants one name for one package, so your app has to say `latest` for `zrowui_ui` too, as an app made with `zrowui new` does. If yours names a version, take the pair that belongs together: `zrowui-fluidkit@v0.1.0` goes with `zrowui@v0.3.0`.
+Blood wants one name for one package, so your app has to say `latest` for `zrowui_ui` too, as an app made with `zrowui new` does. `main` follows `zrowui@v0.4.2` / Blood `0.0.29`. If yours names a version, take the pair that belongs together: `zrowui-fluidkit@v0.1.0` goes with `zrowui@v0.3.0`.
 
 The kit is set in Inter. Copy [`fonts/inter`](fonts/inter) into your app and name the folder in `with_ui_font_in`, as below.
 
