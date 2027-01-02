@@ -30,6 +30,7 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -117,6 +118,7 @@ jobs:
   wasm:
     name: Web (wasm32)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -200,6 +202,7 @@ jobs:
     name: macOS (arm64)
     needs: [linux, wasm]
     runs-on: macos-15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -270,4 +273,102 @@ jobs:
             ${{ env.BLOOD_CACHE_DIR }}/v1/pkgs
             !${{ env.BLOOD_CACHE_DIR }}/v1/pkgs/git
             !${{ env.BLOOD_CACHE_DIR }}/v1/pkgs/.fetch.*
+          key: ${{ steps.meta.outputs.pkgs-key }}
+
+  windows:
+    name: Windows (x64)
+    needs: [linux, wasm]
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      ZROWUI_D3D12_WARP: "1"
+      BLOOD_CC: clang
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Visual Studio x64 environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+
+      - name: Resolve Blood version and cache keys
+        id: meta
+        run: |
+          set -eu
+          ver=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' workspace.blood | head -n 1)
+          printf '%s\n' "$ver" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          cache_dir="${RUNNER_TEMP}/blood-cache"
+          mkdir -p "$cache_dir/v1/pkgs" "$cache_dir/objs"
+          printf 'BLOOD_VERSION=%s\n' "$ver" >> "$GITHUB_ENV"
+          printf 'BLOOD_CACHE_DIR=%s\n' "$cache_dir" >> "$GITHUB_ENV"
+          printf 'BLOOD_TOOLCHAIN_DIR=%s/.blood/toolchains/v%s\n' "$HOME" "$ver" >> "$GITHUB_ENV"
+          echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+          printf 'toolchain-key=fluidkit-blood-bin-v1-windows-x64-%s\n' "$ver" >> "$GITHUB_OUTPUT"
+          printf 'pkgs-key=fluidkit-blood-pkgs-v1-windows-x64-%s-%s\n' "$ver" "$(sha256sum package.lock | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Blood toolchain cache
+        id: restore-bin
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.blood/toolchains
+          key: ${{ steps.meta.outputs.toolchain-key }}
+
+      - name: Restore Blood packages cache
+        id: restore-pkgs
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ runner.temp }}/blood-cache/v1/pkgs
+            !${{ runner.temp }}/blood-cache/v1/pkgs/git
+            !${{ runner.temp }}/blood-cache/v1/pkgs/.fetch.*
+          key: ${{ steps.meta.outputs.pkgs-key }}
+
+      - name: Install Blood
+        run: |
+          set -eu
+          dir="$BLOOD_TOOLCHAIN_DIR"
+          exe=$(find "$dir" -name blood.exe -type f 2>/dev/null | head -n 1 || true)
+          if [ -z "$exe" ]; then
+            rm -rf "$dir"
+            zip="blood-$BLOOD_VERSION-windows-x86_64.zip"
+            base="https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION"
+            cd "$RUNNER_TEMP"
+            curl -fsSL -O "$base/$zip" -O "$base/SHA256SUMS.txt"
+            grep " \*\?$zip$" SHA256SUMS.txt | sha256sum -c -
+            mkdir -p "$dir"
+            7z x -y "-o$dir" "$zip" > /dev/null
+            rm -f "$zip" SHA256SUMS.txt
+            exe=$(find "$dir" -name blood.exe -type f | head -n 1)
+          fi
+          bin=$(dirname "$exe")
+          "$exe" --version
+          cygpath -w "$bin" >> "$GITHUB_PATH"
+
+      - name: Fetch, check, and test
+        run: |
+          set -eu
+          blood pkg fetch
+          blood check
+          blood test pkg/fluidkit pkg/gallery app/gallery app/quickstart
+
+      - name: Save Blood caches (main push only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.restore-bin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.blood/toolchains
+          key: ${{ steps.meta.outputs.toolchain-key }}
+
+      - name: Save Blood packages cache (main push only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.restore-pkgs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ runner.temp }}/blood-cache/v1/pkgs
+            !${{ runner.temp }}/blood-cache/v1/pkgs/git
+            !${{ runner.temp }}/blood-cache/v1/pkgs/.fetch.*
           key: ${{ steps.meta.outputs.pkgs-key }}
