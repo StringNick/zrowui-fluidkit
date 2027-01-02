@@ -1,0 +1,161 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ZIG_VERSION: "0.17.1"
+  ZIG_LINUX_X64_SHA256: "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a"
+
+jobs:
+  build-and-publish:
+    name: Build, test, release WASM & notify StringNick/index
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate tag and package version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          pkg_ver=$(sed -n 's/^ *version: "\(.*\)"$/\1/p' pkg/fluidkit/package.blood | head -n 1)
+          test -n "$pkg_ver"
+          blood_ver=$(sed -n 's/^ *toolchain: "\(.*\)".*/\1/p' workspace.blood | head -n 1)
+          printf '%s\n' "$blood_ver" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [ "$EVENT_NAME" = "push" ]; then
+            tag="$REF_NAME"
+            printf '%s\n' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+            [ "$tag" = "v${pkg_ver}" ] || { echo "Tag $tag != v${pkg_ver}" >&2; exit 1; }
+            git fetch --no-tags origin main
+            git merge-base --is-ancestor "$COMMIT_SHA" origin/main
+            publish="true"
+          else
+            tag="v${pkg_ver}"
+            publish="false"
+          fi
+          cache_dir="${RUNNER_TEMP}/blood-cache"
+          mkdir -p "$cache_dir/v1/pkgs" "$cache_dir/objs"
+          printf 'BLOOD_VERSION=%s\n' "$blood_ver" >> "$GITHUB_ENV"
+          printf 'BLOOD_CACHE_DIR=%s\n' "$cache_dir" >> "$GITHUB_ENV"
+          printf 'BLOOD_TOOLCHAIN_DIR=%s/.blood/toolchains/v%s\n' "$HOME" "$blood_ver" >> "$GITHUB_ENV"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          printf 'toolchain-key=fluidkit-blood-bin-v1-linux-x86_64-%s\n' "$blood_ver" >> "$GITHUB_OUTPUT"
+          printf 'pkgs-key=fluidkit-blood-pkgs-v1-linux-x86_64-%s-%s\n' "$blood_ver" "$(sha256sum package.lock | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux tools
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates clang curl fonts-dejavu-core fonts-noto-core git \
+            libc++-dev libvulkan1 lld llvm mesa-vulkan-drivers procps \
+            xz-utils zstd libharfbuzz-dev libwayland-dev libxkbcommon-dev
+
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.BLOOD_TOOLCHAIN_DIR }}
+          key: ${{ steps.meta.outputs.toolchain-key }}
+
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ env.BLOOD_CACHE_DIR }}/v1/pkgs
+            !${{ env.BLOOD_CACHE_DIR }}/v1/pkgs/git
+            !${{ env.BLOOD_CACHE_DIR }}/v1/pkgs/.fetch.*
+          key: ${{ steps.meta.outputs.pkgs-key }}
+
+      - name: Install Blood
+        run: |
+          set -eu
+          ver_re=$(printf '%s' "$BLOOD_VERSION" | sed 's/\./\\./g')
+          if [ ! -x "$BLOOD_TOOLCHAIN_DIR/blood" ] || ! "$BLOOD_TOOLCHAIN_DIR/blood" --version | grep -Eq "(^|[^0-9])${ver_re}([^0-9]|$)"; then
+            rm -rf "$BLOOD_TOOLCHAIN_DIR"
+            curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o /tmp/blood-install.sh
+            sh /tmp/blood-install.sh --root "$HOME/.blood" --version "$BLOOD_VERSION"
+            rm -f /tmp/blood-install.sh
+          fi
+          printf '%s\n' "$BLOOD_TOOLCHAIN_DIR" >> "$GITHUB_PATH"
+
+      - name: Install Zig wasm-ld wrapper
+        run: |
+          set -eu
+          tarball="zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/${tarball}" -o "${RUNNER_TEMP}/${tarball}"
+          echo "${ZIG_LINUX_X64_SHA256}  ${RUNNER_TEMP}/${tarball}" | sha256sum -c -
+          tar -xf "${RUNNER_TEMP}/${tarball}" -C "${RUNNER_TEMP}"
+          rm -f "${RUNNER_TEMP}/${tarball}"
+          printf '#!/bin/sh\nexec "%s/zig-x86_64-linux-%s/zig" wasm-ld "$@"\n' "$RUNNER_TEMP" "$ZIG_VERSION" > "${RUNNER_TEMP}/wasm-ld.sh"
+          chmod +x "${RUNNER_TEMP}/wasm-ld.sh"
+
+      - name: Test and build zrowui_fluidkit.wasm
+        run: |
+          set -eu
+          blood pkg fetch
+          blood check
+          blood test pkg/fluidkit pkg/gallery app/gallery app/quickstart
+          mkdir -p dist
+          BLOOD_WASM_LD="${RUNNER_TEMP}/wasm-ld.sh" BLOOD_CPU=generic \
+            blood build app/web --target wasm32-unknown-unknown --emit cdylib --opt z -o dist/zrowui_fluidkit.wasm
+          python3 - <<'PY'
+          from pathlib import Path
+          data = Path("dist/zrowui_fluidkit.wasm").read_bytes()
+          assert len(data) > 500000 and data[:8] == b"\x00asm\x01\x00\x00\x00"
+          print(f"zrowui_fluidkit.wasm verified: {len(data)} bytes")
+          PY
+          (cd dist && sha256sum zrowui_fluidkit.wasm > zrowui_fluidkit.wasm.sha256)
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -eu
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft >/tmp/rel.json 2>/dev/null; then
+            is_draft=$(python3 -c 'import json; print(json.load(open("/tmp/rel.json"))["isDraft"])')
+            if [ "$is_draft" != "True" ]; then
+              echo "Published release $TAG already exists" >&2
+              exit 1
+            fi
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+          gh release create "$TAG" dist/zrowui_fluidkit.wasm dist/zrowui_fluidkit.wasm.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$TAG" \
+            --generate-notes \
+            --draft \
+            --verify-tag
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+
+      - name: Notify StringNick/index to sync kit WASM (optional)
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          DISPATCH_TOKEN: ${{ secrets.ZROWUI_WEB_DISPATCH_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -eu
+          if [ -z "$DISPATCH_TOKEN" ]; then
+            echo "::notice::ZROWUI_WEB_DISPATCH_TOKEN not set; run sync-kit.yml on StringNick/index manually (kit=fluid, tag=$TAG)."
+            exit 0
+          fi
+          payload=$(jq -n --arg tag "$TAG" '{event_type: "zrowui-kit-release", client_payload: {kit: "fluid", tag: $tag, auto_merge: true}}')
+          GH_TOKEN="$DISPATCH_TOKEN" gh api -X POST repos/StringNick/index/dispatches --input - <<< "$payload"
