@@ -1,6 +1,6 @@
 Package {
     name: "fluid_web"
-    version: "0.1.1"
+    version: "0.2.0"
     entry: "fluid_web.main"
     deps: [
         Dep { name: "zrowui_abi", source: .Git { url: "https://github.com/StringNick/zrowui.git", tag: "latest", path: "pkg/abi" } },

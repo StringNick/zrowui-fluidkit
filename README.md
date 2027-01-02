@@ -28,7 +28,7 @@ blood pkg lock
 
 `latest` is the newest release, built with the newest zrowui. `package.lock` keeps your commit until you run `blood pkg update`.
 
-Blood wants one name for one package, so your app has to say `latest` for `zrowui_ui` too, as an app made with `zrowui new` does. `main` follows `zrowui@v0.5.0` / Blood `0.0.29`. If yours names a version, take the pair that belongs together: `zrowui-fluidkit@v0.1.0` goes with `zrowui@v0.3.0`.
+Blood wants one name for one package, so your app has to say `latest` for `zrowui_ui` too, as an app made with `zrowui new` does. `main` follows `zrowui@v0.5.0` / Blood `0.0.29`. If yours names a version, take the pair that belongs together: `zrowui-fluidkit@v0.2.0` goes with `zrowui@v0.5.0`, and `v0.1.0` goes with `v0.3.0`.
 
 The kit is set in Inter. Copy [`fonts/inter`](fonts/inter) into your app and name the folder in `with_ui_font_in`, as below.
 

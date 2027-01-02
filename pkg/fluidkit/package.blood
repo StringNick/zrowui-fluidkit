@@ -1,6 +1,6 @@
 Package {
     name: "zrowui_fluidkit"
-    version: "0.1.0"
+    version: "0.2.0"
     deps: [
         Dep { name: "zrowui_core_tree", source: .Git { url: "https://github.com/StringNick/zrowui.git", tag: "latest", path: "pkg/core_tree" }, allow_ffi: true },
         Dep { name: "zrowui_core_anim", source: .Git { url: "https://github.com/StringNick/zrowui.git", tag: "latest", path: "pkg/core_anim" } },
