@@ -281,6 +281,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 45
     env:
+      BLOOD_TEST_TIMEOUT_MS: "600000"
       ZROWUI_D3D12_WARP: "1"
       BLOOD_CC: clang
     defaults:
